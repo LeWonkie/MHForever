@@ -64,18 +64,39 @@ Native model release, resource exchange and rebinding primitives were identified
 
 The existing local reload routine is unsuitable for direct reuse without further work: it resets animation state and may use a resource slot already occupied in the hall. Preserve the remote entity, movement and transform; reconstruct animation state from logical identifiers rather than retaining stale model pointers. Exact fractional phase, transition continuity, weapon-class motion compatibility, resource-slot ownership and safe cleanup remain unverified.
 
+## Research progress — 10 December 2026
+
+### Resource ownership and remote animation continuity
+
+- The native backing store can create six player entities, while the hall's network mapping and its native remapper are limited to indices 0–3. Slot 4 is a candidate staging resource, but native creation can occupy it. Slot 5 is also used by an arcade path. Neither slot is proven vacant in a live hall.
+- The native motion descriptor is slot-indexed and its referenced buffer can be released through the data manager and resource manager. Cached pointers become invalid on release. The native model resource exchange uses temporary scratch storage; that allocation does not reserve an avatar slot.
+- The animation transition maintains chain cursors, a blend accumulator, increment, countdown and transition flag. Native transition initialization captures a previous per-joint matrix and vector into a second pose bank. Logical joint lookup and parent/child/sibling links were identified.
+- A game-free single-writer lease prototype rejects occupied slots, pending work and competing reservations. Generation tokens prevent stale operations, and release requires confirmed cleanup and restore completion. This is a proposed contract, not a native reservation hook.
+- Twenty armor assets from the locally owned FUComplete image were compared in ten same-part pairs. All ten exhibited matching parsed topology and joint identifiers; only one had identical full hierarchy data. Bind inputs differed in many joints. The sample therefore rules out assuming that matching identifiers alone imply equivalent local transforms.
+- Under a candidate column-vector TRS convention, the offline retarget computes `C = B_new * inverse(B_old)` and applies it to each of the two pose banks. All 104 sampled joints yielded invertible matrices; the maximum bind-relative algebra residual was approximately 7.11e-15. This is numerical validation of the candidate convention, not evidence of native VFPU equivalence, exact visual continuity, or compatibility across weapon classes. Native transform order, separate vector semantics, frame-boundary commit and rollback remain open.
+
+### Felyne Kitchen
+
+The static investigation now identifies native confirmation, price lookup, an insufficient-balance branch and a successful currency debit. Observed price-table entries range from zero to 400. The native skill selection path writes selected kitchen skill identifiers and mirrors them into a second player-state region; later code reads the skill identifiers. The actual gameplay effect and expiration/consumption lifecycle still require tracing.
+
+A separate computed item-selection table contains 18 entries matching the candidate regular/plus meal-pass IDs among 192 records. A lobby inventory path can read the computed item identifier and call box removal, alongside bag-add operations. This demonstrates an inventory handling path, not net meal-pass consumption in exchange for a meal. The currency-funded confirmation is the only payment path established so far.
+
+### Current verification
+
+The latest local game-free suite passes **51/51 synthetic tests**, including slot reservation conflict and stale-token handling, joint matching and bind-relative retarget mathematics. The static research has examined 298 overlays; the latest asset comparison used the owned local image in read-only mode. No game was launched during these follow-up investigations. No gameplay patch, regional address map, assets, raw traces, save data or proprietary code is published here.
+
 ## Next technical milestones
 
-1. Trace animation cursors, blending/transition state and resource allocation statically; establish an independent staging lifetime or a proven safe equivalent.
+1. Resolve remaining native resource ownership and dispatcher arbitration, establish an independent staging lifetime, verify the native pose coordinate convention and safe frame-boundary commit/rollback.
 2. Define a native, region-resolved and opt-in hall-only equipment path. Design transactional failure handling, deferred/coalesced refresh and stale/disconnected peer checks before any implementation.
 3. Add game-free tests for resource exhaustion, duplicate announcements, rapid successive equipment changes, peer departure/rejoin, invalid sets, unchanged appearance and cleanup. Treat those tests as logic validation, not game validation.
-4. Investigate kitchen menu, native meal restrictions, costs, effects, field writes and reset lifecycle. No meal application implementation is claimed.
+4. Complete kitchen menu and restriction tracing, prove net meal-pass consumption or its absence, map stat/skill effects and reset lifecycle. No meal application implementation is claimed.
 5. Investigate a separate social-presence architecture for an extended hall without changing the four-player hunting path.
 6. Test 250 concurrent infrastructure connections separately. The prior review reported a 4,000 relay-session ceiling; at 16 sessions per player, 250 players would consume it fully. Measure real session usage, CPU, memory, bandwidth, latency and reconnect behavior; do not infer capacity from configuration alone.
 
 ## Verification status and limitations
 
-The latest recorded local analysis reports 298 overlays examined, 57 direct references in the remote-reload investigation, and 40/40 passing synthetic tests. These figures are historical results from the local research record; this publication did not rerun them and does not include the underlying toolkit or raw traces. A previous isolated debugger session did not validate the proposed equipment feature; the latest research was static only.
+The latest recorded local analysis reports 298 overlays examined and 51/51 passing synthetic tests. These figures are results from the local research record; this publication does not include the underlying toolkit or raw traces. A previous isolated debugger session did not validate the proposed equipment feature; the latest research was static only.
 
 No claim is made that hall equipment changes, remote animation continuity, kitchen meals, expanded hall capacity or 250 concurrent connections work in-game. No production code, regional maps, game-derived code, proprietary game assets, saves, memory dumps or private local paths are included in this note. Future code should follow upstream contribution rules, resolve symbols via the active region map, and keep game-free CI independent of game data.
 
