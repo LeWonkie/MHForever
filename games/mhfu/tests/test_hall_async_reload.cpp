@@ -6,7 +6,18 @@ struct Fake final : HallAsyncOperations {
     bool owned = true, live = true, pose = false, boundary = false, blocked = false;
     unsigned loads = 0, commits = 0, drains = 0;
     HallStagingEvidence availability() noexcept override { return {true,true,true,true,true}; }
-    bool owns_native(std::uint64_t) noexcept override { return owned; }
+    std::uint64_t reservation = 0;
+    bool reserve_native(std::uint64_t token) noexcept override {
+        if (!owned || reservation) return false;
+        reservation = token;
+        return true;
+    }
+    bool release_native(std::uint64_t token) noexcept override {
+        if (!owns_native(token)) return false;
+        reservation = 0;
+        return true;
+    }
+    bool owns_native(std::uint64_t token) noexcept override { return owned && token && token == reservation; }
     bool current(const HallRefreshRequest&) noexcept override { return live; }
     Load poll_load(const HallRefreshRequest&, std::uint64_t) noexcept override { return ++loads < 3 ? Load::pending : Load::ready; }
     HallReloadReadiness commit_evidence(const HallRefreshRequest&) noexcept override { return {true,true,true,boundary,true,pose}; }
@@ -19,6 +30,9 @@ int main() {
     const HallRefreshRequest request{1,2,3,4};
     {
         HallStagingLease lease; Fake f; HallAsyncReload reload(f,lease), other(f,lease);
+        f.owned=false;
+        MHF_CHECK(!reload.start(request,true));
+        f.owned=true;
         MHF_CHECK(reload.start(request,true));
         MHF_CHECK(!other.start(request,true));
         MHF_CHECK(reload.tick(true)==HallAsyncResult::loading);

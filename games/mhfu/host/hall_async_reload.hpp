@@ -9,6 +9,9 @@ public:
     enum class Drain { pending, clean, uncertain };
     virtual ~HallAsyncOperations() = default;
     virtual HallStagingEvidence availability() noexcept = 0;
+    // Refusal must leave native state unchanged. Recheck all consumers inside the reservation.
+    virtual bool reserve_native(std::uint64_t) noexcept = 0;
+    virtual bool release_native(std::uint64_t) noexcept = 0;
     virtual bool owns_native(std::uint64_t) noexcept = 0;
     virtual bool current(const HallRefreshRequest&) noexcept = 0;
     virtual Load poll_load(const HallRefreshRequest&, std::uint64_t) noexcept = 0;

@@ -40,7 +40,11 @@ mh_hall_bind_body = 0x08867EC0
 mh_hall_bind_weapon = 0x0886822C
 mh_hall_load_slot = 0x088DE504
 mh_hall_release_slot = 0x088DDE7C
+mh_hall_resolve_motion = 0x088D8A50
+mh_hall_seek_motion = 0x08863E68
 [data]
+mh_hall_job_enqueue = 0x09A77C28
+mh_hall_job_queue = 0x09B1E308
 # FUC resource ownership observations (read-only preflight).
 mh_hall_obj_manager = 0x08A5DD2C
 mh_hall_motion_descriptors = 0x09A4AE1C
@@ -53,6 +57,8 @@ mh_hall_bind_body = 0x08867EC0
 mh_hall_bind_weapon = 0x0886822C
 mh_hall_load_slot = 0x088DE504
 mh_hall_release_slot = 0x088DDE7C
+mh_hall_resolve_motion = 0x088D8A50
+mh_hall_seek_motion = 0x08863E68
 
 # Original icon atlases in DATA.BIN (same images in stock 2nd G and FUComplete v1.4.0).
 mh_gathering_hud_file = 18 # HUD atlas is image 1

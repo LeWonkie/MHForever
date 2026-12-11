@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <string_view>
 
 namespace mhf::mhfu {
 namespace {
@@ -10,6 +11,21 @@ namespace region = psp::generated::mhfu_region_data;
 constexpr std::array entries{region::mh_hall_clear_body, region::mh_hall_clear_weapon,
     region::mh_hall_exchange_resources, region::mh_hall_bind_body, region::mh_hall_bind_weapon,
     region::mh_hall_load_slot, region::mh_hall_release_slot};
+// Only lobby_task owns this queue global. Every nonzero job type is busy,
+// including types unknown to the host.
+std::uint32_t idle_queue(psp::Runtime& rt) noexcept {
+    if (!region::mh_hall_job_enqueue || !region::mh_hall_job_queue) return 0;
+    const auto* overlay = rt.active_overlay_at(*region::mh_hall_job_enqueue);
+    if (!overlay || !std::string_view(overlay->name).ends_with("_ovl_lobby_task")) return 0;
+    auto& mem = rt.memory();
+    if (!mem.contains(*region::mh_hall_job_queue, 4)) return 0;
+    const auto queue = mem.load32(*region::mh_hall_job_queue);
+    constexpr unsigned stride = 132, count = 8;
+    if (!queue || !mem.contains(queue, count * stride)) return 0;
+    for (unsigned i = 0; i < count; ++i)
+        if (mem.load32(queue + stride * i)) return 0;
+    return queue;
+}
 constexpr std::array<unsigned, entries.size()> argc{2, 2, 4, 3, 3, 2, 2};
 }
 bool HallGuestCalls::mapped(psp::Runtime& runtime) const noexcept {
@@ -71,10 +87,12 @@ std::optional<HallGuestPoseSnapshot> hall_guest_pose(psp::Runtime& rt, unsigned 
     const auto player = m.load32(manager + 0x0c + 4 * slot);
     if (!player || !m.contains(player, 0x328) || m.load16(player + 0x1e6) != slot) return std::nullopt;
     HallGuestPoseSnapshot result;
+    result.player = player;
     for (unsigned i = 0; i < 2; ++i) {
         const auto chain = player + 0x80 + 0x40 * i;
         result.motion[i] = m.load16(player + 0x324 + 2 * i);
         result.cursor[i] = m.load32(chain + 0x10);
+        result.rate[i] = m.load32(chain + 0x14);
         result.duration[i] = m.load32(chain + 0x18);
         result.transition_count[i] = m.load32(chain + 0x30);
         result.transition_flag[i] = m.load8(chain + 0x3e);
@@ -83,18 +101,70 @@ std::optional<HallGuestPoseSnapshot> hall_guest_pose(psp::Runtime& rt, unsigned 
     for (unsigned i = 0; i < result.transform.size(); ++i) result.transform[i] = m.load32(player + 0x1f0 + 4*i);
     return result;
 }
+HallMotionSeek hall_guest_seek_motion(psp::Runtime& rt, const psp::Context& interrupted, unsigned slot,
+    const HallGuestPoseSnapshot& saved, HallReloadReadiness evidence) noexcept {
+    if (!evidence.complete() || !saved.integer_candidate()) return HallMotionSeek::deferred;
+    const auto resolve = region::mh_hall_resolve_motion, seek = region::mh_hall_seek_motion;
+    if (!resolve || !seek || rt.active_overlay_at(*resolve) || rt.active_overlay_at(*seek) ||
+        !rt.lookup(*resolve) || !rt.lookup(*seek)) return HallMotionSeek::deferred;
+    const auto current = hall_guest_pose(rt, slot);
+    if (!current || current->player != saved.player || current->motion != saved.motion ||
+        current->transform != saved.transform || current->action != saved.action) return HallMotionSeek::deferred;
+    auto& mem = rt.memory();
+    const auto vtable = mem.load32(saved.player);
+    if (!mem.contains(vtable, 0x24) || mem.load32(vtable + 0x20) != *resolve) return HallMotionSeek::deferred;
+    std::array<std::uint32_t, 2> clips{};
+    bool started = false;
+    try {
+        for (unsigned i = 0; i < clips.size(); ++i) {
+            auto ctx = interrupted;
+            ctx.gpr[4] = saved.player;
+            ctx.gpr[5] = saved.motion[i];
+            rt.call(ctx, *resolve);
+            clips[i] = ctx.gpr[2];
+            if (!mem.contains(clips[i], 0x14) || mem.load32(clips[i] + 0x10) != saved.duration[i])
+                return HallMotionSeek::deferred;
+        }
+        for (unsigned i = 0; i < clips.size(); ++i) {
+            auto ctx = interrupted;
+            ctx.gpr[4] = saved.player + 0x80;
+            ctx.gpr[5] = clips[i];
+            ctx.gpr[6] = static_cast<std::uint32_t>(std::bit_cast<float>(saved.cursor[i]));
+            ctx.gpr[7] = 0;
+            ctx.gpr[8] = i;
+            started = true;
+            rt.call(ctx, *seek);
+        }
+        if (hall_guest_pose(rt, slot) == saved &&
+            mem.load32(saved.player + 0xb8) == clips[0] && mem.load32(saved.player + 0xf8) == clips[1])
+            return HallMotionSeek::restored;
+    } catch (...) {
+        // A seek can have written guest state before failing.
+    }
+    return started ? HallMotionSeek::uncertain : HallMotionSeek::deferred;
+}
+
 HallStagingEvidence HallGuestAsyncLoader::availability() noexcept {
     const auto candidate = reservation_candidate();
     const auto snapshot = hall_guest_resources(runtime_, candidate.slot);
     candidate_slot_ = 0;
-    if (!snapshot || !snapshot->vacant() || !calls_.mapped(runtime_) ||
-        !candidate.dispatcher_exclusive || !candidate.work_queue_empty) return {};
+    queue_ = idle_queue(runtime_);
+    overlay_generation_ = runtime_.overlay_activations();
+    if (!queue_ || !snapshot || !snapshot->vacant() || !calls_.mapped(runtime_) ||
+        !candidate.dispatcher_exclusive) return {};
     candidate_slot_ = candidate.slot;
     return {true, true, true, true, true};
 }
+bool HallGuestAsyncLoader::queue_still_idle() noexcept {
+    return queue_ && runtime_.overlay_activations() == overlay_generation_ && idle_queue(runtime_) == queue_;
+}
+HallReloadReadiness HallGuestAsyncLoader::commit_evidence(const HallRefreshRequest& request) noexcept {
+    const auto evidence = boundary_evidence(request);
+    return queue_still_idle() ? evidence : HallReloadReadiness{};
+}
 HallAsyncOperations::Load HallGuestAsyncLoader::poll_load(const HallRefreshRequest& request,
                                                          std::uint64_t generation) noexcept {
-    if (!owns_native(generation) || !current(request) || !calls_.mapped(runtime_) ||
+    if (!queue_still_idle() || !owns_native(generation) || !current(request) || !calls_.mapped(runtime_) ||
         !region::mh_player_manager || !region::mh_game_sys) return Load::failed;
     const auto staged = staged_load(request, generation);
     // The two backing slots are candidates only; native ownership is checked
@@ -117,7 +187,7 @@ HallAsyncOperations::Load HallGuestAsyncLoader::poll_load(const HallRefreshReque
     const std::array<std::uint32_t, 2> args{manager, staged.slot};
     try {
         const auto result = calls_.invoke(runtime_, *staged.context, HallGuestStep::load_slot, args, true, false);
-        if (!result || !owns_native(generation) || !current(request) ||
+        if (!result || !queue_still_idle() || !owns_native(generation) || !current(request) ||
             mem.load32(*region::mh_player_manager) != manager || mem.load32(*region::mh_game_sys) != sys ||
             mem.load32(entity) || !mem.load8(record)) return Load::failed;
         const auto refreshed = staged_load(request, generation);

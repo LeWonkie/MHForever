@@ -6,9 +6,14 @@ bool HallAsyncReload::start(const HallRefreshRequest& request, bool enabled) noe
         return false;
     struct Guard { bool& flag; ~Guard() { flag = false; } } guard{ticking_};
     ticking_ = true;
-    if (!ops_.current(request)) return false;
+    if (!lease_.available() || !ops_.current(request)) return false;
     token_ = lease_.acquire(ops_.availability());
     if (!token_) return false;
+    if (!ops_.reserve_native(*token_)) {
+        lease_.release(*token_, true, true);
+        token_.reset();
+        return false;
+    }
     request_ = request;
     applied_ = false;
     phase_ = Phase::loading;
@@ -47,7 +52,8 @@ HallAsyncResult HallAsyncReload::tick(bool enabled) noexcept {
     const auto state = ops_.drain(*token_, applied_);
     if (!ops_.owns_native(*token_)) return quarantine();
     if (state == HallAsyncOperations::Drain::pending) return HallAsyncResult::draining;
-    if (state != HallAsyncOperations::Drain::clean || !lease_.release(*token_, true, true)) return quarantine();
+    if (state != HallAsyncOperations::Drain::clean || !ops_.release_native(*token_) ||
+        !lease_.release(*token_, true, true)) return quarantine();
     token_.reset();
     phase_ = Phase::idle;
     return applied_ ? HallAsyncResult::applied : HallAsyncResult::retry;

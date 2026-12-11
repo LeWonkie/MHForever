@@ -18,19 +18,45 @@ public:
     Loader(Runtime& rt, const Context& c) : HallGuestAsyncLoader(rt), context(c) {}
     const Context& context;
     bool owned = true, exact = true, live = true;
-    bool dispatcher = true, queue_empty = true;
-    bool owns_native(std::uint64_t) noexcept override { return owned; }
+    bool dispatcher = true;
+    std::uint64_t reservation = 0;
+    bool reserve_native(std::uint64_t token) noexcept override {
+        if (!owned || reservation) return false;
+        reservation = token;
+        return true;
+    }
+    bool release_native(std::uint64_t token) noexcept override {
+        if (!owns_native(token)) return false;
+        reservation = 0;
+        return true;
+    }
+    bool owns_native(std::uint64_t token) noexcept override { return owned && token && token == reservation; }
     bool current(const HallRefreshRequest&) noexcept override { return live; }
-    HallReloadReadiness commit_evidence(const HallRefreshRequest&) noexcept override { return {}; }
+    HallReloadReadiness boundary_evidence(const HallRefreshRequest&) noexcept override { return {}; }
     HallReloadBackend::Commit replace(const HallRefreshRequest&, std::uint64_t) noexcept override {
         return HallReloadBackend::Commit::uncertain;
     }
     Drain drain(std::uint64_t, bool) noexcept override { return Drain::clean; }
     void block_staging() noexcept override { owned = false; }
 protected:
-    ReservationCandidate reservation_candidate() noexcept override { return {4, dispatcher, queue_empty}; }
+    ReservationCandidate reservation_candidate() noexcept override { return {4, dispatcher}; }
     StagedLoad staged_load(const HallRefreshRequest&, std::uint64_t) noexcept override { return {&context, 4, exact}; }
 };
+constexpr std::uint32_t clip = 0x08898000;
+bool fail_second_seek = false;
+void resolve_clip(Runtime&, Context& ctx) {
+    ctx.gpr[2] = clip + 32 * ctx.gpr[5];
+}
+void seek_clip(Runtime& rt, Context& ctx) {
+    const auto i = ctx.gpr[8];
+    MHF_CHECK(i < 2 && ctx.gpr[7] == 0);
+    if (i > 1 || (i == 1 && fail_second_seek)) return;
+    auto& mem = rt.memory();
+    const auto chain = ctx.gpr[4] + i * 0x40;
+    mem.store32(chain + 0x38, ctx.gpr[5]);
+    mem.store32(chain + 0x10, std::bit_cast<std::uint32_t>(static_cast<float>(ctx.gpr[6])));
+    mem.store32(chain + 0x18, mem.load32(ctx.gpr[5] + 0x10));
+}
 void synthetic(Runtime& rt, Context& c) {
     ++calls;
     std::copy_n(c.gpr.begin() + 4, 4, previous.begin());
@@ -60,12 +86,14 @@ int main() {
         MHF_CHECK(calls == 0);
         return mhf::test::finish("test_hall_guest_calls_unmapped");
     }
-    std::array<FunctionEntry, entries.size()> functions{};
+    std::array<FunctionEntry, entries.size() + 2> functions{};
     for (std::size_t i = 0; i < entries.size(); ++i) {
         MHF_CHECK(entries[i].has_value());
         if (!entries[i]) return 1;
         functions[i] = {*entries[i], synthetic};
     }
+    functions[entries.size()] = {*region::mh_hall_resolve_motion, resolve_clip};
+    functions[entries.size()+1] = {*region::mh_hall_seek_motion, seek_clip};
     std::sort(functions.begin(), functions.end(), [](auto a, auto b) { return a.address < b.address; });
     const Program program{"synthetic", 0, 0, functions, {}, 0x08804000, 0x08910000, -1, {}};
     rt.add_program(program);
@@ -101,6 +129,13 @@ int main() {
         mem.store32(player + 0x90 + i*0x40, std::bit_cast<std::uint32_t>(2.0f));
         mem.store32(player + 0x98 + i*0x40, std::bit_cast<std::uint32_t>(10.0f));
     }
+    constexpr auto vtable = 0x08897000u;
+    mem.store32(player, vtable);
+    mem.store32(vtable + 0x20, *region::mh_hall_resolve_motion);
+    mem.store16(player + 0x326, 1);
+    const auto length = std::bit_cast<std::uint32_t>(10.0f);
+    mem.store32(clip + 0x10, length);
+    mem.store32(clip + 32 + 0x10, length);
     const auto saved_pose = hall_guest_pose(rt, 1);
     MHF_CHECK(saved_pose && saved_pose->integer_candidate());
     mem.store32(player + 0xd0, std::bit_cast<std::uint32_t>(2.5f));
@@ -109,6 +144,18 @@ int main() {
     mem.store32(player + 0xf0, 1);
     MHF_CHECK(!hall_guest_pose(rt, 1)->integer_candidate());
     mem.store32(player + 0xf0, 0);
+    MHF_CHECK(hall_guest_pose(rt, 1) == saved_pose);
+    const HallReloadReadiness ready{true,true,true,true,true,true};
+    mem.store32(player + 0x90, 0);
+    mem.store32(player + 0xd0, 0);
+    mem.store32(clip + 32 + 0x10, 0);
+    MHF_CHECK(hall_guest_seek_motion(rt, ctx, 1, *saved_pose, ready) == HallMotionSeek::deferred);
+    MHF_CHECK(!mem.load32(player + 0x90));
+    mem.store32(clip + 32 + 0x10, length);
+    fail_second_seek = true;
+    MHF_CHECK(hall_guest_seek_motion(rt, ctx, 1, *saved_pose, ready) == HallMotionSeek::uncertain);
+    fail_second_seek = false;
+    MHF_CHECK(hall_guest_seek_motion(rt, ctx, 1, *saved_pose, ready) == HallMotionSeek::restored);
     MHF_CHECK(hall_guest_pose(rt, 1) == saved_pose);
     mem.store32(player + 0x200, 123);
     MHF_CHECK(hall_guest_pose(rt, 1) != saved_pose);
@@ -120,9 +167,16 @@ int main() {
     HallStagingLease lease;
     HallAsyncReload async(loader, lease);
     const HallRefreshRequest request{1,2,3,4};
-    loader.queue_empty = false;
+    constexpr std::uint32_t jobs = 0x08899000;
+    mem.store32(*region::mh_hall_job_queue, jobs);
+    MHF_CHECK(!async.start(request, true)); // queue address belongs to an inactive overlay
+    const auto entry = *region::mh_hall_job_enqueue;
+    const Program lobby{"synthetic_ovl_lobby_task", entry, 0, {}, {}, entry, entry+4, 50, {}};
+    rt.add_overlay(lobby);
+    MHF_CHECK(rt.activate_overlay(50));
+    mem.store32(jobs + 7 * 132, 2);
     MHF_CHECK(!async.start(request, true));
-    loader.queue_empty = true;
+    mem.store32(jobs + 7 * 132, 0);
     loader.dispatcher = false;
     MHF_CHECK(!async.start(request, true));
     loader.dispatcher = true;
@@ -134,12 +188,17 @@ int main() {
     MHF_CHECK(mem.load32(counter) == 0);
     MHF_CHECK(async.tick(true) == HallAsyncResult::waiting_boundary); // no verified pose or boundary
     MHF_CHECK(async.tick(false) == HallAsyncResult::retry);
-    const auto previous_calls = calls;
     mem.store8(record, 0);
+    MHF_CHECK(async.start(request, true));
+    const auto previous_calls = calls;
     MHF_CHECK(loader.poll_load(request, 2) == HallAsyncOperations::Load::failed);
     mem.store8(record, 1);
     mem.store32(manager_address + 0x0c + 4 * 4, 0x08893000);
     MHF_CHECK(loader.poll_load(request, 2) == HallAsyncOperations::Load::failed);
+    MHF_CHECK(calls == previous_calls);
+    mem.store32(manager_address + 0x0c + 4 * 4, 0);
+    mem.store32(jobs, 3);
+    MHF_CHECK(async.tick(true) == HallAsyncResult::draining);
     MHF_CHECK(calls == previous_calls);
     return mhf::test::finish("test_hall_guest_calls");
 }

@@ -44,6 +44,7 @@ public:
     HallStagingLease(const HallStagingLease&) = delete;
     HallStagingLease& operator=(const HallStagingLease&) = delete;
     std::optional<std::uint64_t> acquire(HallStagingEvidence) noexcept;
+    bool available() const noexcept { return !active_ && !quarantined_; }
     bool owns(std::uint64_t token) const noexcept;
     bool release(std::uint64_t token, bool restored, bool cleaned) noexcept;
     bool quarantine(std::uint64_t token) noexcept;
