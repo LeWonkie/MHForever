@@ -85,6 +85,11 @@ A separate computed item-selection table contains 18 entries matching the candid
 
 The latest local game-free suite passes **51/51 synthetic tests**, including slot reservation conflict and stale-token handling, joint matching and bind-relative retarget mathematics. The static research has examined 298 overlays; the latest asset comparison used the owned local image in read-only mode. No game was launched during these follow-up investigations. No gameplay patch, regional address map, assets, raw traces, save data or proprietary code is published here.
 
+## Offline refresh coordinator — 11 December 2026
+
+The standalone `games/mhfu/tools/hall-refresh.mjs` model implements a serialized, hall-only refresh transaction. It coalesces validated appearance revisions, defers unchanged appearances and resource exhaustion, rejects stale session/revision tokens, requires a safe frame boundary and exclusive staging at commit, and quarantines staging if rollback or cleanup cannot be confirmed. Session identities and monotonic revisions are abstract caller inputs, not a change to the native wire protocol. The caller must serialize the pre-commit check, hypothetical atomic commit and completion; no native operation is performed by the model.
+
+Run `node --test games/mhfu/tests/hall-refresh.test.mjs` (seven scenarios). The CI content-guard job runs this suite without game data. The native resource arbiter, safe pose convention, validated equipment eligibility, session identity and revision source, and actual atomic commit remain unresolved. Nothing is linked into the game or enabled by default.
 ## Next technical milestones
 
 1. Resolve remaining native resource ownership and dispatcher arbitration, establish an independent staging lifetime, verify the native pose coordinate convention and safe frame-boundary commit/rollback.
