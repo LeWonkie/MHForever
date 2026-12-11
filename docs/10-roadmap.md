@@ -190,4 +190,4 @@ Portable 3rd (PSP), reusing the runtime. Then PS2 (Monster Hunter 1/G/2 "Dos") o
 - macOS/ARM64 ports.
 - Clean, progressive reimplementation of modules (camera, UI, network) to depend less on translated code.
 
-- Extended hall (experimental fork): offline refresh transaction model, native C++ transaction boundary, refresh queue, FUC guest-call bridge and synthetic regression cases added 2026-12-11; native arbitration, region validation and in-game acceptance remain open. See [Phase 1B research](research/extended-hall-phase1b.md).
+- Extended hall (experimental fork): offline refresh transaction model, native C++ transaction boundary, refresh queue, FUC guest-call bridge, multi-frame coordinator and synthetic regression cases added 2026-12-11; native arbitration, region validation and in-game acceptance remain open. See [Phase 1B research](research/extended-hall-phase1b.md).

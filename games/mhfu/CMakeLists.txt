@@ -14,11 +14,16 @@ add_library(mhf_game_mhfu INTERFACE)
 target_link_libraries(mhf_game_mhfu INTERFACE mhf_psp mhf_mhfu_data)
 
 # Native host-side transaction contract; no guest hooks are installed.
-add_library(mhf_mhfu_hall_reload STATIC host/hall_reload.cpp host/hall_refresh_queue.cpp host/hall_native_backend.cpp)
+add_library(mhf_mhfu_hall_reload STATIC host/hall_reload.cpp host/hall_refresh_queue.cpp host/hall_native_backend.cpp host/hall_async_reload.cpp)
 target_include_directories(mhf_mhfu_hall_reload PUBLIC host)
 mhf_target_warnings(mhf_mhfu_hall_reload)
 
 if(MHF_BUILD_TESTS)
+    add_executable(test_mhfu_hall_async_reload tests/test_hall_async_reload.cpp)
+    target_include_directories(test_mhfu_hall_async_reload PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+    target_link_libraries(test_mhfu_hall_async_reload PRIVATE mhf_mhfu_hall_reload)
+    mhf_target_warnings(test_mhfu_hall_async_reload)
+    add_test(NAME mhfu_hall_async_reload COMMAND test_mhfu_hall_async_reload)
     add_executable(test_mhfu_hall_reload tests/test_hall_reload.cpp)
     target_include_directories(test_mhfu_hall_reload PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
     target_link_libraries(test_mhfu_hall_reload PRIVATE mhf_mhfu_hall_reload)
