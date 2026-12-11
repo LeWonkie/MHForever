@@ -107,6 +107,10 @@ The FUComplete region map now explicitly declares seven host-callable primitive 
 
 HallAsyncReload now retains one shared staging lease across pending load, ready, commit and asynchronous drain frames. It rechecks native ownership and peer identity, defers commit until pose and frame evidence are complete, drains cancelled requests, and quarantines on ownership loss or uncertain cleanup. Synthetic CTest validates these transitions and competing leases. The region-specific provider still needs to prove native queue ownership and animation continuity; the existing bind-relative algebra is not a runtime pose validation. No hook is activated.
 
+### Native asynchronous load polling (12 December 2026)
+
+The FUC loader dispatches eight steps using the PlayerManager counter. Successful final step 7 returns 1 and resets the counter to zero; absent records and out-of-range counters also have a success-looking return, so a return value alone is insufficient. HallGuestAsyncLoader connects the multi-frame coordinator to the mapped guest load call, requiring a reserved backing slot with an exact staged record and no live entity. It checks manager/record identity and counter progression around the potentially yielding call, and accepts completion only on the verified terminal transition. Synthetic guest-memory tests cover eight polls, absent records, occupied slots and refusal to commit without pose/boundary evidence. The decoder audit and tests do not establish native queue exclusivity, the staging-record writer, drain semantics or real animation continuity. Those remain required before any hook is installed.
+
 ## Next technical milestones
 
 1. Resolve remaining native resource ownership and dispatcher arbitration, establish an independent staging lifetime, verify the native pose coordinate convention and safe frame-boundary commit/rollback.

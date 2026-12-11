@@ -10,10 +10,35 @@ namespace region = mhf::psp::generated::mhfu_region_data;
 namespace {
 unsigned calls = 0;
 std::array<std::uint32_t, 4> previous{};
-void synthetic(Runtime&, Context& c) {
+constexpr std::uint32_t manager_address = 0x08891000, sys_address = 0x08892000;
+bool simulate_loader = false;
+class Loader final : public HallGuestAsyncLoader {
+public:
+    Loader(Runtime& rt, const Context& c) : HallGuestAsyncLoader(rt), context(c) {}
+    const Context& context;
+    bool owned = true, exact = true, live = true;
+    HallStagingEvidence availability() noexcept override { return {true,true,true,true,true}; }
+    bool owns_native(std::uint64_t) noexcept override { return owned; }
+    bool current(const HallRefreshRequest&) noexcept override { return live; }
+    HallReloadReadiness commit_evidence(const HallRefreshRequest&) noexcept override { return {}; }
+    HallReloadBackend::Commit replace(const HallRefreshRequest&, std::uint64_t) noexcept override {
+        return HallReloadBackend::Commit::uncertain;
+    }
+    Drain drain(std::uint64_t, bool) noexcept override { return Drain::clean; }
+    void block_staging() noexcept override { owned = false; }
+protected:
+    StagedLoad staged_load(const HallRefreshRequest&, std::uint64_t) noexcept override { return {&context, 4, exact}; }
+};
+void synthetic(Runtime& rt, Context& c) {
     ++calls;
     std::copy_n(c.gpr.begin() + 4, 4, previous.begin());
-    c.gpr[2] = 17;
+    if (simulate_loader) {
+        MHF_CHECK(c.gpr[4] == manager_address && c.gpr[5] == 4);
+        const auto addr = manager_address + 0x24 + 4 * 4;
+        const auto step = rt.memory().load32(addr);
+        rt.memory().store32(addr, step == 7 ? 0u : step + 1);
+        c.gpr[2] = step == 7 ? 1u : 0u;
+    } else c.gpr[2] = 17;
     c.gpr[16] = 0x1234;
 }
 }
@@ -54,5 +79,30 @@ int main() {
     MHF_CHECK(bridge.invoke(rt, ctx, HallGuestStep::load_slot, pair, true, false) == 17u);
     MHF_CHECK(previous[0] == 1 && previous[1] == 2 && previous[2] == 0 && previous[3] == 0);
     MHF_CHECK(ctx.gpr[16] == 42 && ctx.gpr[2] == 0 && calls == 2);
+    auto& mem = rt.memory();
+    mem.store32(*region::mh_player_manager, manager_address);
+    mem.store32(*region::mh_game_sys, sys_address);
+    const auto record = sys_address + 0x30 + 140 * 4;
+    const auto counter = manager_address + 0x24 + 4 * 4;
+    mem.store8(record, 1);
+    simulate_loader = true;
+    Loader loader(rt, ctx);
+    HallStagingLease lease;
+    HallAsyncReload async(loader, lease);
+    const HallRefreshRequest request{1,2,3,4};
+    MHF_CHECK(async.start(request, true));
+    for (unsigned step = 0; step < 7; ++step)
+        MHF_CHECK(async.tick(true) == HallAsyncResult::loading);
+    MHF_CHECK(async.tick(true) == HallAsyncResult::waiting_boundary);
+    MHF_CHECK(mem.load32(counter) == 0);
+    MHF_CHECK(async.tick(true) == HallAsyncResult::waiting_boundary); // no verified pose or boundary
+    MHF_CHECK(async.tick(false) == HallAsyncResult::retry);
+    const auto previous_calls = calls;
+    mem.store8(record, 0);
+    MHF_CHECK(loader.poll_load(request, 2) == HallAsyncOperations::Load::failed);
+    mem.store8(record, 1);
+    mem.store32(manager_address + 0x0c + 4 * 4, 0x08893000);
+    MHF_CHECK(loader.poll_load(request, 2) == HallAsyncOperations::Load::failed);
+    MHF_CHECK(calls == previous_calls);
     return mhf::test::finish("test_hall_guest_calls");
 }
