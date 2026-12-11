@@ -1,6 +1,8 @@
 #include "hall_guest_calls.hpp"
 #include "mhfu_region_data.hpp"
 #include <algorithm>
+#include <bit>
+#include <cmath>
 
 namespace mhf::mhfu {
 namespace {
@@ -28,6 +30,68 @@ std::optional<std::uint32_t> HallGuestCalls::invoke(psp::Runtime& runtime, const
     runtime.call(context, *entries[index]);
     return context.gpr[2];
 }
+bool HallGuestResourceSnapshot::vacant() const noexcept {
+    return entity_absent && record_absent && counter_idle && motion_descriptor_clear &&
+        std::all_of(states.begin(), states.end(), [](auto state) { return state == 0; });
+}
+bool HallGuestPoseSnapshot::integer_candidate() const noexcept {
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto frame = std::bit_cast<float>(cursor[i]);
+        const auto length = std::bit_cast<float>(duration[i]);
+        if (!std::isfinite(frame) || !std::isfinite(length) || frame < 0 || frame >= length ||
+            frame > 65535 || std::floor(frame) != frame || transition_count[i] || transition_flag[i]) return false;
+    }
+    return true;
+}
+std::optional<HallGuestResourceSnapshot> hall_guest_resources(psp::Runtime& rt, unsigned slot) noexcept {
+    if (slot < 4 || slot >= 6 || !region::mh_hall_obj_manager || !region::mh_hall_motion_descriptors ||
+        !region::mh_player_manager || !region::mh_game_sys) return std::nullopt;
+    auto& m = rt.memory();
+    const auto ptr = [&](auto address) { return m.contains(*address, 4) ? m.load32(*address) : 0u; };
+    const auto manager = ptr(region::mh_player_manager), sys = ptr(region::mh_game_sys);
+    const auto obj = ptr(region::mh_hall_obj_manager), descriptors = ptr(region::mh_hall_motion_descriptors);
+    if (!manager || !sys || !obj || !descriptors || !m.contains(manager, 0x3c) ||
+        !m.contains(sys, 0x30 + 6 * 140) || !m.contains(obj, 0x80408) || !m.contains(descriptors, 7 * 12))
+        return std::nullopt;
+    HallGuestResourceSnapshot result;
+    result.entity_absent = !m.load32(manager + 0x0c + 4 * slot);
+    result.record_absent = !m.load8(sys + 0x30 + 140 * slot);
+    result.counter_idle = !m.load32(manager + 0x24 + 4 * slot);
+    const auto descriptor = descriptors + 12 * (slot + 1);
+    result.motion_descriptor_clear = !m.load16(descriptor) && !m.load32(descriptor + 4);
+    for (unsigned i = 0; i < 8; ++i) result.states[i] = m.load8(obj + 0x803d8 + 8 * slot + i);
+    return result;
+}
+std::optional<HallGuestPoseSnapshot> hall_guest_pose(psp::Runtime& rt, unsigned slot) noexcept {
+    if (slot == 0 || slot >= 4 || !region::mh_hall_obj_manager || !region::mh_player_manager) return std::nullopt;
+    auto& m = rt.memory();
+    if (!m.contains(*region::mh_player_manager, 4)) return std::nullopt;
+    const auto manager = m.load32(*region::mh_player_manager);
+    if (!manager || !m.contains(manager, 0x24)) return std::nullopt;
+    const auto player = m.load32(manager + 0x0c + 4 * slot);
+    if (!player || !m.contains(player, 0x328) || m.load16(player + 0x1e6) != slot) return std::nullopt;
+    HallGuestPoseSnapshot result;
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto chain = player + 0x80 + 0x40 * i;
+        result.motion[i] = m.load16(player + 0x324 + 2 * i);
+        result.cursor[i] = m.load32(chain + 0x10);
+        result.duration[i] = m.load32(chain + 0x18);
+        result.transition_count[i] = m.load32(chain + 0x30);
+        result.transition_flag[i] = m.load8(chain + 0x3e);
+        result.action[i] = m.load8(player + 0x298 + i);
+    }
+    for (unsigned i = 0; i < result.transform.size(); ++i) result.transform[i] = m.load32(player + 0x1f0 + 4*i);
+    return result;
+}
+HallStagingEvidence HallGuestAsyncLoader::availability() noexcept {
+    const auto candidate = reservation_candidate();
+    const auto snapshot = hall_guest_resources(runtime_, candidate.slot);
+    candidate_slot_ = 0;
+    if (!snapshot || !snapshot->vacant() || !calls_.mapped(runtime_) ||
+        !candidate.dispatcher_exclusive || !candidate.work_queue_empty) return {};
+    candidate_slot_ = candidate.slot;
+    return {true, true, true, true, true};
+}
 HallAsyncOperations::Load HallGuestAsyncLoader::poll_load(const HallRefreshRequest& request,
                                                          std::uint64_t generation) noexcept {
     if (!owns_native(generation) || !current(request) || !calls_.mapped(runtime_) ||
@@ -35,7 +99,7 @@ HallAsyncOperations::Load HallGuestAsyncLoader::poll_load(const HallRefreshReque
     const auto staged = staged_load(request, generation);
     // The two backing slots are candidates only; native ownership is checked
     // by the dispatcher. Never borrow an existing network slot.
-    if (!staged.context || staged.slot < 4 || staged.slot >= 6 || !staged.exact_record_verified)
+    if (!staged.context || staged.slot != candidate_slot_ || staged.slot < 4 || staged.slot >= 6 || !staged.exact_record_verified)
         return Load::failed;
     auto& mem = runtime_.memory();
     if (!mem.contains(*region::mh_player_manager, 4) || !mem.contains(*region::mh_game_sys, 4))

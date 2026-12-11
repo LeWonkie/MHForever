@@ -41,6 +41,10 @@ mh_hall_bind_weapon = 0x0886822C
 mh_hall_load_slot = 0x088DE504
 mh_hall_release_slot = 0x088DDE7C
 [data]
+# FUC resource ownership observations (read-only preflight).
+mh_hall_obj_manager = 0x08A5DD2C
+mh_hall_motion_descriptors = 0x09A4AE1C
+
 # Host-callable primitive addresses; not a validated complete reload path.
 mh_hall_clear_body = 0x08868490
 mh_hall_clear_weapon = 0x08868678

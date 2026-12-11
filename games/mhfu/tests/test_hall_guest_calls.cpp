@@ -3,6 +3,7 @@
 #include "mhfu_region_data.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 
 using namespace mhf::psp;
 using namespace mhf::mhfu;
@@ -17,7 +18,7 @@ public:
     Loader(Runtime& rt, const Context& c) : HallGuestAsyncLoader(rt), context(c) {}
     const Context& context;
     bool owned = true, exact = true, live = true;
-    HallStagingEvidence availability() noexcept override { return {true,true,true,true,true}; }
+    bool dispatcher = true, queue_empty = true;
     bool owns_native(std::uint64_t) noexcept override { return owned; }
     bool current(const HallRefreshRequest&) noexcept override { return live; }
     HallReloadReadiness commit_evidence(const HallRefreshRequest&) noexcept override { return {}; }
@@ -27,6 +28,7 @@ public:
     Drain drain(std::uint64_t, bool) noexcept override { return Drain::clean; }
     void block_staging() noexcept override { owned = false; }
 protected:
+    ReservationCandidate reservation_candidate() noexcept override { return {4, dispatcher, queue_empty}; }
     StagedLoad staged_load(const HallRefreshRequest&, std::uint64_t) noexcept override { return {&context, 4, exact}; }
 };
 void synthetic(Runtime& rt, Context& c) {
@@ -82,15 +84,50 @@ int main() {
     auto& mem = rt.memory();
     mem.store32(*region::mh_player_manager, manager_address);
     mem.store32(*region::mh_game_sys, sys_address);
+    constexpr std::uint32_t obj = 0x088a0000, descriptors = 0x08894000, player = 0x08895000;
+    mem.store32(*region::mh_hall_obj_manager, obj);
+    mem.store32(*region::mh_hall_motion_descriptors, descriptors);
+    const auto vacant = hall_guest_resources(rt, 4);
+    MHF_CHECK(vacant && vacant->vacant());
+    mem.store8(obj + 0x803d8 + 32, 3);
+    MHF_CHECK(!hall_guest_resources(rt, 4)->vacant());
+    mem.store8(obj + 0x803d8 + 32, 0);
+    mem.store32(descriptors + 12 * 5 + 4, 0x08896000);
+    MHF_CHECK(!hall_guest_resources(rt, 4)->vacant());
+    mem.store32(descriptors + 12 * 5 + 4, 0);
+    mem.store32(manager_address + 0x0c + 4, player);
+    mem.store16(player + 0x1e6, 1);
+    for (unsigned i = 0; i < 2; ++i) {
+        mem.store32(player + 0x90 + i*0x40, std::bit_cast<std::uint32_t>(2.0f));
+        mem.store32(player + 0x98 + i*0x40, std::bit_cast<std::uint32_t>(10.0f));
+    }
+    const auto saved_pose = hall_guest_pose(rt, 1);
+    MHF_CHECK(saved_pose && saved_pose->integer_candidate());
+    mem.store32(player + 0xd0, std::bit_cast<std::uint32_t>(2.5f));
+    MHF_CHECK(!hall_guest_pose(rt, 1)->integer_candidate());
+    mem.store32(player + 0xd0, std::bit_cast<std::uint32_t>(2.0f));
+    mem.store32(player + 0xf0, 1);
+    MHF_CHECK(!hall_guest_pose(rt, 1)->integer_candidate());
+    mem.store32(player + 0xf0, 0);
+    MHF_CHECK(hall_guest_pose(rt, 1) == saved_pose);
+    mem.store32(player + 0x200, 123);
+    MHF_CHECK(hall_guest_pose(rt, 1) != saved_pose);
+    MHF_CHECK(!hall_guest_pose(rt, 0));
     const auto record = sys_address + 0x30 + 140 * 4;
     const auto counter = manager_address + 0x24 + 4 * 4;
-    mem.store8(record, 1);
     simulate_loader = true;
     Loader loader(rt, ctx);
     HallStagingLease lease;
     HallAsyncReload async(loader, lease);
     const HallRefreshRequest request{1,2,3,4};
+    loader.queue_empty = false;
+    MHF_CHECK(!async.start(request, true));
+    loader.queue_empty = true;
+    loader.dispatcher = false;
+    MHF_CHECK(!async.start(request, true));
+    loader.dispatcher = true;
     MHF_CHECK(async.start(request, true));
+    mem.store8(record, 1); // staged only after reserving the vacant slot
     for (unsigned step = 0; step < 7; ++step)
         MHF_CHECK(async.tick(true) == HallAsyncResult::loading);
     MHF_CHECK(async.tick(true) == HallAsyncResult::waiting_boundary);
