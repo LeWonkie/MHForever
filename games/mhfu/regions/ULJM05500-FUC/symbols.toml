@@ -31,7 +31,25 @@ mh_smithy_improve_list_update = 0x09A9F8F8 # (List*): the improve list, once per
 mh_smithy_panel_draw          = 0x09A7ED60 # (List*): the panel the list shows (details, materials or Info)
 mh_smithy_model_update        = 0x09AB2060 # (Model*): the smithy's weapon model; the left stick turns it
 
+# Phase 1B: independently audited FUC-only primitive entry points. No hook is installed.
+# These also seed recompilation so the host can require a compiled target.
+mh_hall_clear_body = 0x08868490
+mh_hall_clear_weapon = 0x08868678
+mh_hall_exchange_resources = 0x08867050
+mh_hall_bind_body = 0x08867EC0
+mh_hall_bind_weapon = 0x0886822C
+mh_hall_load_slot = 0x088DE504
+mh_hall_release_slot = 0x088DDE7C
 [data]
+# Host-callable primitive addresses; not a validated complete reload path.
+mh_hall_clear_body = 0x08868490
+mh_hall_clear_weapon = 0x08868678
+mh_hall_exchange_resources = 0x08867050
+mh_hall_bind_body = 0x08867EC0
+mh_hall_bind_weapon = 0x0886822C
+mh_hall_load_slot = 0x088DE504
+mh_hall_release_slot = 0x088DDE7C
+
 # Original icon atlases in DATA.BIN (same images in stock 2nd G and FUComplete v1.4.0).
 mh_gathering_hud_file = 18 # HUD atlas is image 1
 mh_gathering_items_file = 5323 # item atlas is image 0

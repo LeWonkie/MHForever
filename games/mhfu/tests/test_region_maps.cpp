@@ -59,6 +59,12 @@ void check_release(const std::string &disc_id, const std::vector<std::string> &o
         if (entries.contains(name)) MHF_CHECK(entries.at(name).has_value());
     }
 
+    // The FUC-only reload primitives have independent evidence; do not infer JP/EU/NA equivalence.
+    for (const char* name : {"mh_hall_clear_body", "mh_hall_clear_weapon", "mh_hall_exchange_resources",
+                             "mh_hall_bind_body", "mh_hall_bind_weapon", "mh_hall_load_slot", "mh_hall_release_slot"}) {
+        MHF_CHECK(entries.contains(name));
+        if (entries.contains(name)) MHF_CHECK(entries.at(name).has_value() == (disc_id == "ULJM05500-FUC"));
+    }
     const fs::path map_path = fs::path(MHF_MHFU_REGIONS_DIR) / disc_id / "symbols.toml";
     const auto map = mhf::psp::recomp::toml::parse_file(map_path);
     const auto functions = map.tables.find("functions");
