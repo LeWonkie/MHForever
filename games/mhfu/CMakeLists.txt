@@ -14,7 +14,7 @@ add_library(mhf_game_mhfu INTERFACE)
 target_link_libraries(mhf_game_mhfu INTERFACE mhf_psp mhf_mhfu_data)
 
 # Native host-side transaction contract; no guest hooks are installed.
-add_library(mhf_mhfu_hall_reload STATIC host/hall_reload.cpp)
+add_library(mhf_mhfu_hall_reload STATIC host/hall_reload.cpp host/hall_refresh_queue.cpp host/hall_native_backend.cpp)
 target_include_directories(mhf_mhfu_hall_reload PUBLIC host)
 mhf_target_warnings(mhf_mhfu_hall_reload)
 
@@ -24,6 +24,11 @@ if(MHF_BUILD_TESTS)
     target_link_libraries(test_mhfu_hall_reload PRIVATE mhf_mhfu_hall_reload)
     mhf_target_warnings(test_mhfu_hall_reload)
     add_test(NAME mhfu_hall_reload COMMAND test_mhfu_hall_reload)
+    add_executable(test_mhfu_hall_refresh_queue tests/test_hall_refresh_queue.cpp)
+    target_include_directories(test_mhfu_hall_refresh_queue PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+    target_link_libraries(test_mhfu_hall_refresh_queue PRIVATE mhf_mhfu_hall_reload)
+    mhf_target_warnings(test_mhfu_hall_refresh_queue)
+    add_test(NAME mhfu_hall_refresh_queue COMMAND test_mhfu_hall_refresh_queue)
     # The runtime scenarios need region metadata, not a recompiled executable or an ISO.
     add_executable(mhfu_test_region_data tests/prepare_region_data.cpp)
     target_link_libraries(mhfu_test_region_data PRIVATE mhf_psp_recomp)

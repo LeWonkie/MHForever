@@ -8,6 +8,7 @@ namespace mhf::mhfu {
 struct HallRefreshRequest {
     std::uint64_t peer, session, revision;
     std::uint64_t appearance;
+    bool operator==(const HallRefreshRequest&) const = default;
 };
 
 // Missing evidence is false by default. A regional symbol match alone does not
