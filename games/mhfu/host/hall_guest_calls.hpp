@@ -2,20 +2,34 @@
 #include "mhf/psp/runtime.hpp"
 #include "hall_async_reload.hpp"
 #include <array>
+#include <atomic>
+#include <vector>
 
 namespace mhf::mhfu {
 // A mapping is not authorization to mutate a live player. Callers must establish
 // native dispatcher exclusivity, resource ownership and pose restoration first.
 enum class HallGuestStep { clear_body, clear_weapon, exchange, bind_body, bind_weapon, load_slot, release_slot };
+struct HallGuestPoseSnapshot;
+enum class HallMotionSeek;
 class HallGuestCalls {
 public:
+    explicit HallGuestCalls(psp::Runtime& rt) : runtime_(rt) {}
     bool mapped(psp::Runtime&) const noexcept;
     // Staging is asynchronous: load_slot is rejected inside a commit boundary.
     // The caller supplies the observed ABI arguments; the interrupted context is
     // copied, never overwritten. No interpreter fallback for an unmapped entry.
     std::optional<std::uint32_t> invoke(psp::Runtime&, const psp::Context&, HallGuestStep,
                                         std::span<const std::uint32_t> args,
-                                        bool verified_exclusive, bool commit_boundary) const;
+                                        bool verified_exclusive, bool commit_boundary);
+    HallMotionSeek seek_motion(const psp::Context&, unsigned slot,
+        const HallGuestPoseSnapshot&, HallReloadReadiness) noexcept;
+private:
+    friend class HallGuestAsyncLoader;
+    struct Release { std::atomic_flag& flag; ~Release() { flag.clear(); } };
+    psp::Runtime& runtime_;
+    std::atomic_flag busy_{};
+    std::optional<std::uint32_t> invoke_owned(psp::Runtime&, const psp::Context&, HallGuestStep,
+        std::span<const std::uint32_t>, bool commit_boundary) const;
 };
 // Read-only native facts, deliberately not proof of dispatcher exclusivity.
 struct HallGuestResourceSnapshot {
@@ -38,18 +52,34 @@ std::optional<HallGuestPoseSnapshot> hall_guest_pose(psp::Runtime&, unsigned slo
 // Requires an exclusive frame boundary and compatible joints. Rebuilds the
 // integer chain cursors only. A partial seek requires transaction rollback.
 enum class HallMotionSeek { deferred, restored, uncertain };
-HallMotionSeek hall_guest_seek_motion(psp::Runtime&, const psp::Context&, unsigned slot,
-    const HallGuestPoseSnapshot&, HallReloadReadiness) noexcept;
-// Region-specific native staging provider base. The concrete dispatcher must
-// supply a fresh context, reserve the slot and stage the exact desired record.
-// This implements the native polling leg, not reservation or pose restoration.
+struct HallJointPose {
+    std::uint16_t key{};
+    int parent{};
+    std::array<std::uint32_t, 9> bind{};
+    std::array<std::array<std::uint32_t, 19>, 2> banks{};
+};
+struct HallHierarchyPose {
+    HallGuestPoseSnapshot player;
+    std::vector<HallJointPose> joints;
+    // Scalar chain words from cursor to blend accumulator; excludes the clip pointer.
+    std::array<std::array<std::uint32_t, 10>, 2> chains{};
+    std::array<std::uint16_t, 2> flags{};
+};
+std::optional<HallHierarchyPose> hall_capture_hierarchy(psp::Runtime&, unsigned slot);
 class HallGuestAsyncLoader : public HallAsyncOperations {
 public:
-    explicit HallGuestAsyncLoader(psp::Runtime& runtime) : runtime_(runtime) {}
+    explicit HallGuestAsyncLoader(HallGuestCalls& calls) : runtime_(calls.runtime_), calls_(calls) {}
+    HallGuestAsyncLoader(const HallGuestAsyncLoader&) = delete;
+    HallGuestAsyncLoader& operator=(const HallGuestAsyncLoader&) = delete;
+    bool reserve_native(std::uint64_t) noexcept final;
+    bool release_native(std::uint64_t) noexcept final;
+    bool owns_native(std::uint64_t) noexcept final;
     HallStagingEvidence availability() noexcept final;
     HallReloadReadiness commit_evidence(const HallRefreshRequest&) noexcept final;
     Load poll_load(const HallRefreshRequest&, std::uint64_t generation) noexcept final;
 protected:
+    HallMotionSeek restore_hierarchy(const HallRefreshRequest&, std::uint64_t generation, unsigned slot,
+        const HallHierarchyPose&, const psp::Context&) noexcept;
     virtual HallReloadReadiness boundary_evidence(const HallRefreshRequest&) noexcept = 0;
     struct ReservationCandidate {
         unsigned slot = 0;
@@ -65,7 +95,8 @@ protected:
 private:
     bool queue_still_idle() noexcept;
     psp::Runtime& runtime_;
-    HallGuestCalls calls_;
+    HallGuestCalls& calls_;
+    std::uint64_t generation_ = 0;
     unsigned candidate_slot_ = 0;
     std::uint32_t queue_ = 0;
     std::uint64_t overlay_generation_ = 0;

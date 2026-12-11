@@ -1,0 +1,141 @@
+#include "hall_guest_calls.hpp"
+#include "mhfu_region_data.hpp"
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <set>
+
+namespace mhf::mhfu {
+namespace {
+namespace region = psp::generated::mhfu_region_data;
+constexpr unsigned joint_bytes = 0x21c;
+constexpr std::array<unsigned, 2> bank_offsets{0x150, 0x1d0};
+
+struct Node {
+    std::uint32_t address;
+    int parent;
+};
+
+// The native lookup traverses sibling and child links. Require unique keys,
+// canonical disjoint RAM ranges and consistent parents before touching banks.
+bool read_nodes(psp::Runtime& rt, std::uint32_t player, std::vector<Node>& nodes) {
+    auto& mem = rt.memory();
+    const auto root = mem.load32(player + 0x80 + 0x110);
+    if (!root) return false;
+    std::vector<Node> pending{{root, -1}};
+    std::set<std::uint32_t> starts;
+    std::set<std::uint16_t> keys;
+    while (!pending.empty()) {
+        const auto node = pending.back();
+        pending.pop_back();
+        const auto p = node.address;
+        if (p % 4 || p < mem.kPhysicalBase || p >= mem.kPhysicalBase + mem.size() ||
+            !mem.contains(p, joint_bytes) || (p < player + 0x1120 && p + joint_bytes > player) ||
+            nodes.size() >= 1024) return false;
+        const auto next = starts.lower_bound(p);
+        if ((next != starts.end() && *next < p + joint_bytes) ||
+            (next != starts.begin() && *std::prev(next) + joint_bytes > p)) return false;
+        starts.insert(next, p);
+        if (!keys.insert(mem.load16(p + 0x114)).second ||
+            mem.load32(p + 0x144) != (node.parent < 0 ? 0u : nodes[node.parent].address)) return false;
+        const auto sibling = mem.load32(p + 0x148), child = mem.load32(p + 0x14c);
+        if (sibling) pending.push_back({sibling, node.parent});
+        if (child) pending.push_back({child, static_cast<int>(nodes.size())});
+        nodes.push_back(node);
+    }
+    return true;
+}
+}
+
+std::optional<HallHierarchyPose> hall_capture_hierarchy(psp::Runtime& rt, unsigned slot) {
+    const auto player = hall_guest_pose(rt, slot);
+    if (!player) return std::nullopt;
+    auto& mem = rt.memory();
+    if (player->player != mem.canonical(player->player) || !mem.contains(player->player, 0x1120))
+        return std::nullopt;
+    std::vector<Node> nodes;
+    if (!read_nodes(rt, player->player, nodes)) return std::nullopt;
+    HallHierarchyPose pose;
+    pose.player = *player;
+    for (const auto& node : nodes) {
+        auto& joint = pose.joints.emplace_back();
+        joint.parent = node.parent;
+        joint.key = mem.load16(node.address + 0x114);
+        for (unsigned j = 0; j < joint.bind.size(); ++j)
+            joint.bind[j] = mem.load32(node.address + 0x120 + j * 4);
+        for (unsigned b = 0; b < bank_offsets.size(); ++b)
+            for (unsigned j = 0; j < joint.banks[b].size(); ++j)
+                joint.banks[b][j] = mem.load32(node.address + bank_offsets[b] + j * 4);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto chain = player->player + 0x80 + i * 0x40;
+        for (unsigned j = 0; j < pose.chains[i].size(); ++j)
+            pose.chains[i][j] = mem.load32(chain + 0x10 + j * 4);
+        pose.flags[i] = mem.load16(chain + 0x3c);
+    }
+    return pose;
+}
+
+HallMotionSeek HallGuestAsyncLoader::restore_hierarchy(const HallRefreshRequest& request,
+    std::uint64_t generation, unsigned slot, const HallHierarchyPose& saved, const psp::Context& interrupted) noexcept {
+    bool writing = false;
+    try {
+        if (!owns_native(generation) || !current(request) || !commit_evidence(request).complete())
+            return HallMotionSeek::deferred;
+        auto& mem = runtime_.memory();
+        const auto pose = hall_guest_pose(runtime_, slot);
+        if (!pose || pose->player != saved.player.player || pose->action != saved.player.action ||
+            pose->motion != saved.player.motion || pose->transform != saved.player.transform)
+            return HallMotionSeek::deferred;
+        const auto resolve = region::mh_hall_resolve_motion;
+        const auto vtable = mem.load32(pose->player);
+        if (!resolve || runtime_.active_overlay_at(*resolve) || !runtime_.lookup(*resolve) ||
+            !mem.contains(vtable, 0x24) || mem.load32(vtable + 0x20) != *resolve) return HallMotionSeek::deferred;
+        std::array<std::uint32_t, 2> clips{};
+        for (unsigned i = 0; i < 2; ++i) {
+            auto ctx = interrupted;
+            ctx.gpr[4] = pose->player;
+            ctx.gpr[5] = pose->motion[i];
+            runtime_.call(ctx, *resolve);
+            clips[i] = ctx.gpr[2];
+        }
+        // Resolution can enter guest code. All remaining work is host memory
+        // access on the serialized dispatcher, with no scheduler callback.
+        if (!owns_native(generation) || !current(request) || !commit_evidence(request).complete() ||
+            hall_guest_pose(runtime_, slot) != pose) return HallMotionSeek::deferred;
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto frame = std::bit_cast<float>(saved.player.cursor[i]);
+            const auto duration = std::bit_cast<float>(saved.player.duration[i]);
+            if (!std::isfinite(frame) || !std::isfinite(duration) || frame < 0 || frame >= duration ||
+                !mem.contains(clips[i], 0x14) || mem.load32(clips[i] + 0x10) != saved.player.duration[i] ||
+                mem.load32(pose->player + 0xb8 + i * 0x40) != clips[i]) return HallMotionSeek::deferred;
+        }
+        std::vector<Node> nodes;
+        if (!read_nodes(runtime_, pose->player, nodes) || nodes.size() != saved.joints.size())
+            return HallMotionSeek::deferred;
+        for (unsigned i = 0; i < nodes.size(); ++i) {
+            const auto& joint = saved.joints[i];
+            if (nodes[i].parent != joint.parent || mem.load16(nodes[i].address + 0x114) != joint.key)
+                return HallMotionSeek::deferred;
+            for (unsigned j = 0; j < joint.bind.size(); ++j)
+                if (mem.load32(nodes[i].address + 0x120 + j * 4) != joint.bind[j])
+                    return HallMotionSeek::deferred;
+        }
+        writing = true;
+        for (unsigned i = 0; i < nodes.size(); ++i)
+            for (unsigned b = 0; b < bank_offsets.size(); ++b)
+                for (unsigned j = 0; j < saved.joints[i].banks[b].size(); ++j)
+                    mem.store32(nodes[i].address + bank_offsets[b] + j * 4, saved.joints[i].banks[b][j]);
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto chain = pose->player + 0x80 + i * 0x40;
+            for (unsigned j = 0; j < saved.chains[i].size(); ++j)
+                mem.store32(chain + 0x10 + j * 4, saved.chains[i][j]);
+            mem.store16(chain + 0x3c, saved.flags[i]);
+            mem.store8(chain + 0x3e, saved.player.transition_flag[i]);
+        }
+        return HallMotionSeek::restored;
+    } catch (...) {
+        return writing ? HallMotionSeek::uncertain : HallMotionSeek::deferred;
+    }
+}
+} // namespace mhf::mhfu

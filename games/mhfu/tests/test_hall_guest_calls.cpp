@@ -13,26 +13,16 @@ unsigned calls = 0;
 std::array<std::uint32_t, 4> previous{};
 constexpr std::uint32_t manager_address = 0x08891000, sys_address = 0x08892000;
 bool simulate_loader = false;
+HallGuestCalls* competing_bridge = nullptr;
 class Loader final : public HallGuestAsyncLoader {
 public:
-    Loader(Runtime& rt, const Context& c) : HallGuestAsyncLoader(rt), context(c) {}
+    Loader(HallGuestCalls& bridge, const Context& c) : HallGuestAsyncLoader(bridge), context(c) {}
     const Context& context;
     bool owned = true, exact = true, live = true;
-    bool dispatcher = true;
-    std::uint64_t reservation = 0;
-    bool reserve_native(std::uint64_t token) noexcept override {
-        if (!owned || reservation) return false;
-        reservation = token;
-        return true;
-    }
-    bool release_native(std::uint64_t token) noexcept override {
-        if (!owns_native(token)) return false;
-        reservation = 0;
-        return true;
-    }
-    bool owns_native(std::uint64_t token) noexcept override { return owned && token && token == reservation; }
+    bool dispatcher = true, boundary = false;
+    using HallGuestAsyncLoader::restore_hierarchy;
     bool current(const HallRefreshRequest&) noexcept override { return live; }
-    HallReloadReadiness boundary_evidence(const HallRefreshRequest&) noexcept override { return {}; }
+    HallReloadReadiness boundary_evidence(const HallRefreshRequest&) noexcept override { return {true,true,true,boundary,true,true}; }
     HallReloadBackend::Commit replace(const HallRefreshRequest&, std::uint64_t) noexcept override {
         return HallReloadBackend::Commit::uncertain;
     }
@@ -62,6 +52,9 @@ void synthetic(Runtime& rt, Context& c) {
     std::copy_n(c.gpr.begin() + 4, 4, previous.begin());
     if (simulate_loader) {
         MHF_CHECK(c.gpr[4] == manager_address && c.gpr[5] == 4);
+        // Simulate a higher-priority consumer entering while the loader is on the stack.
+        const std::array<std::uint32_t, 2> args{manager_address, 4};
+        MHF_CHECK(!competing_bridge->invoke(rt, c, HallGuestStep::release_slot, args, true, true));
         const auto addr = manager_address + 0x24 + 4 * 4;
         const auto step = rt.memory().load32(addr);
         rt.memory().store32(addr, step == 7 ? 0u : step + 1);
@@ -74,7 +67,7 @@ int main() {
     Runtime rt(RuntimeOptions{});
     Context ctx{};
     ctx.gpr[16] = 42;
-    HallGuestCalls bridge;
+    HallGuestCalls bridge(rt);
     const std::array entries{region::mh_hall_clear_body, region::mh_hall_clear_weapon,
         region::mh_hall_exchange_resources, region::mh_hall_bind_body, region::mh_hall_bind_weapon,
         region::mh_hall_load_slot, region::mh_hall_release_slot};
@@ -149,21 +142,22 @@ int main() {
     mem.store32(player + 0x90, 0);
     mem.store32(player + 0xd0, 0);
     mem.store32(clip + 32 + 0x10, 0);
-    MHF_CHECK(hall_guest_seek_motion(rt, ctx, 1, *saved_pose, ready) == HallMotionSeek::deferred);
+    MHF_CHECK(bridge.seek_motion(ctx, 1, *saved_pose, ready) == HallMotionSeek::deferred);
     MHF_CHECK(!mem.load32(player + 0x90));
     mem.store32(clip + 32 + 0x10, length);
     fail_second_seek = true;
-    MHF_CHECK(hall_guest_seek_motion(rt, ctx, 1, *saved_pose, ready) == HallMotionSeek::uncertain);
+    MHF_CHECK(bridge.seek_motion(ctx, 1, *saved_pose, ready) == HallMotionSeek::uncertain);
     fail_second_seek = false;
-    MHF_CHECK(hall_guest_seek_motion(rt, ctx, 1, *saved_pose, ready) == HallMotionSeek::restored);
+    MHF_CHECK(bridge.seek_motion(ctx, 1, *saved_pose, ready) == HallMotionSeek::restored);
     MHF_CHECK(hall_guest_pose(rt, 1) == saved_pose);
     mem.store32(player + 0x200, 123);
     MHF_CHECK(hall_guest_pose(rt, 1) != saved_pose);
     MHF_CHECK(!hall_guest_pose(rt, 0));
     const auto record = sys_address + 0x30 + 140 * 4;
     const auto counter = manager_address + 0x24 + 4 * 4;
+    competing_bridge = &bridge;
     simulate_loader = true;
-    Loader loader(rt, ctx);
+    Loader loader(bridge, ctx);
     HallStagingLease lease;
     HallAsyncReload async(loader, lease);
     const HallRefreshRequest request{1,2,3,4};
@@ -181,6 +175,44 @@ int main() {
     MHF_CHECK(!async.start(request, true));
     loader.dispatcher = true;
     MHF_CHECK(async.start(request, true));
+    constexpr auto root = 0x088b0000u, child = root + 0x300u;
+    constexpr auto rebound = root + 0x1000u, rebound_child = rebound + 0x300u;
+    mem.store32(player + 0x190, root);
+    mem.store32(root + 0x14c, child);
+    mem.store32(child + 0x144, root);
+    mem.store16(child + 0x114, 7);
+    mem.store32(child + 0x120, 171);
+    mem.store32(root + 0x150, 43);
+    mem.store32(child + 0x218, 91);
+    mem.store32(player + 0x90, std::bit_cast<std::uint32_t>(2.5f));
+    mem.store32(player + 0xb0, 3);
+    mem.store32(player + 0xb4, std::bit_cast<std::uint32_t>(0.25f));
+    mem.store8(player + 0xbe, 1);
+    const auto hierarchy = hall_capture_hierarchy(rt, 1);
+    MHF_CHECK(hierarchy && hierarchy->joints.size() == 2);
+    if (!hierarchy) return 1;
+    mem.store32(player + 0x190, rebound);
+    mem.store32(rebound + 0x14c, rebound_child);
+    mem.store32(rebound_child + 0x144, rebound);
+    mem.store16(rebound_child + 0x114, 7);
+    mem.store32(rebound_child + 0x148, rebound_child);
+    MHF_CHECK(!hall_capture_hierarchy(rt, 1));
+    mem.store32(rebound_child + 0x148, 0);
+    mem.store32(player + 0x90, 0);
+    mem.store32(player + 0xb0, 0);
+    mem.store32(player + 0xb4, 0);
+    mem.store8(player + 0xbe, 0);
+    loader.boundary = true;
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *hierarchy, ctx) == HallMotionSeek::deferred);
+    MHF_CHECK(!mem.load32(rebound + 0x150) && !mem.load32(player + 0x90));
+    mem.store32(rebound_child + 0x120, 171);
+    MHF_CHECK(loader.restore_hierarchy(request, 2, 1, *hierarchy, ctx) == HallMotionSeek::deferred);
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *hierarchy, ctx) == HallMotionSeek::restored);
+    MHF_CHECK(mem.load32(rebound + 0x150) == 43 && mem.load32(rebound_child + 0x218) == 91);
+    MHF_CHECK(hall_guest_pose(rt, 1) == hierarchy->player);
+    MHF_CHECK(mem.load32(player + 0xb4) == std::bit_cast<std::uint32_t>(0.25f));
+    MHF_CHECK(mem.load32(rebound_child + 0x144) == rebound && mem.load32(player + 0xf8) == clip + 32);
+    loader.boundary = false;
     mem.store8(record, 1); // staged only after reserving the vacant slot
     for (unsigned step = 0; step < 7; ++step)
         MHF_CHECK(async.tick(true) == HallAsyncResult::loading);

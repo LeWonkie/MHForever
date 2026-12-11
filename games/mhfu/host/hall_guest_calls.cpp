@@ -34,9 +34,15 @@ bool HallGuestCalls::mapped(psp::Runtime& runtime) const noexcept {
     });
 }
 std::optional<std::uint32_t> HallGuestCalls::invoke(psp::Runtime& runtime, const psp::Context& interrupted,
-    HallGuestStep step, std::span<const std::uint32_t> args, bool verified_exclusive, bool commit_boundary) const {
+    HallGuestStep step, std::span<const std::uint32_t> args, bool verified_exclusive, bool commit_boundary) {
+    if (&runtime != &runtime_ || !verified_exclusive || busy_.test_and_set()) return std::nullopt;
+    Release release{busy_};
+    return invoke_owned(runtime, interrupted, step, args, commit_boundary);
+}
+std::optional<std::uint32_t> HallGuestCalls::invoke_owned(psp::Runtime& runtime, const psp::Context& interrupted,
+    HallGuestStep step, std::span<const std::uint32_t> args, bool commit_boundary) const {
     const auto index = static_cast<std::size_t>(step);
-    if (!verified_exclusive || index >= entries.size() || args.size() != argc[index] || !mapped(runtime))
+    if (index >= entries.size() || args.size() != argc[index] || !mapped(runtime))
         return std::nullopt;
     const bool loading = step == HallGuestStep::load_slot;
     if (loading == commit_boundary) return std::nullopt;
@@ -101,9 +107,11 @@ std::optional<HallGuestPoseSnapshot> hall_guest_pose(psp::Runtime& rt, unsigned 
     for (unsigned i = 0; i < result.transform.size(); ++i) result.transform[i] = m.load32(player + 0x1f0 + 4*i);
     return result;
 }
-HallMotionSeek hall_guest_seek_motion(psp::Runtime& rt, const psp::Context& interrupted, unsigned slot,
+HallMotionSeek HallGuestCalls::seek_motion(const psp::Context& interrupted, unsigned slot,
     const HallGuestPoseSnapshot& saved, HallReloadReadiness evidence) noexcept {
-    if (!evidence.complete() || !saved.integer_candidate()) return HallMotionSeek::deferred;
+    if (!evidence.complete() || !saved.integer_candidate() || busy_.test_and_set()) return HallMotionSeek::deferred;
+    Release release{busy_};
+    auto& rt = runtime_;
     const auto resolve = region::mh_hall_resolve_motion, seek = region::mh_hall_seek_motion;
     if (!resolve || !seek || rt.active_overlay_at(*resolve) || rt.active_overlay_at(*seek) ||
         !rt.lookup(*resolve) || !rt.lookup(*seek)) return HallMotionSeek::deferred;
@@ -144,7 +152,29 @@ HallMotionSeek hall_guest_seek_motion(psp::Runtime& rt, const psp::Context& inte
     return started ? HallMotionSeek::uncertain : HallMotionSeek::deferred;
 }
 
+bool HallGuestAsyncLoader::reserve_native(std::uint64_t generation) noexcept {
+    if (!generation || calls_.busy_.test_and_set()) return false;
+    const auto candidate = reservation_candidate();
+    const auto resources = hall_guest_resources(runtime_, candidate_slot_);
+    if (!candidate.dispatcher_exclusive || candidate.slot != candidate_slot_ ||
+        !queue_still_idle() || !resources || !resources->vacant()) {
+        calls_.busy_.clear();
+        return false;
+    }
+    generation_ = generation;
+    return true;
+}
+bool HallGuestAsyncLoader::owns_native(std::uint64_t generation) noexcept {
+    return generation && generation == generation_;
+}
+bool HallGuestAsyncLoader::release_native(std::uint64_t generation) noexcept {
+    if (!owns_native(generation)) return false;
+    generation_ = 0;
+    calls_.busy_.clear();
+    return true;
+}
 HallStagingEvidence HallGuestAsyncLoader::availability() noexcept {
+    if (calls_.busy_.test()) return {};
     const auto candidate = reservation_candidate();
     const auto snapshot = hall_guest_resources(runtime_, candidate.slot);
     candidate_slot_ = 0;
@@ -186,7 +216,7 @@ HallAsyncOperations::Load HallGuestAsyncLoader::poll_load(const HallRefreshReque
     if (before >= 8) return Load::failed;
     const std::array<std::uint32_t, 2> args{manager, staged.slot};
     try {
-        const auto result = calls_.invoke(runtime_, *staged.context, HallGuestStep::load_slot, args, true, false);
+        const auto result = calls_.invoke_owned(runtime_, *staged.context, HallGuestStep::load_slot, args, false);
         if (!result || !queue_still_idle() || !owns_native(generation) || !current(request) ||
             mem.load32(*region::mh_player_manager) != manager || mem.load32(*region::mh_game_sys) != sys ||
             mem.load32(entity) || !mem.load8(record)) return Load::failed;

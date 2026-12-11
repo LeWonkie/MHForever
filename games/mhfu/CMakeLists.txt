@@ -58,7 +58,7 @@ if(MHF_BUILD_TESTS)
         add_test(NAME mhfu_gathering_runtime_${disc} COMMAND ${test_name})
         if(disc STREQUAL "ULJM05500-FUC" OR disc STREQUAL "unmapped")
             set(hall_test test_mhfu_hall_guest_calls_${disc})
-            add_executable(${hall_test} tests/test_hall_guest_calls.cpp host/hall_guest_calls.cpp ${test_header})
+            add_executable(${hall_test} tests/test_hall_guest_calls.cpp host/hall_guest_calls.cpp host/hall_hierarchy.cpp ${test_header})
             target_include_directories(${hall_test} PRIVATE host ${test_data} ${PROJECT_SOURCE_DIR}/tests/support)
             target_link_libraries(${hall_test} PRIVATE mhf_psp_runtime mhf_mhfu_hall_reload)
             mhf_target_warnings(${hall_test})
@@ -121,7 +121,7 @@ if(MHF_MHFU_GENERATED)
     else()
         target_compile_options(mhfu_generated PRIVATE -w -O1)
     endif()
-    add_executable(mhfu host/hall_guest_calls.cpp host/main.cpp host/horn_songs.cpp host/gathering.cpp host/gathering_logic.cpp host/gathering_art.cpp
+    add_executable(mhfu host/hall_guest_calls.cpp host/hall_hierarchy.cpp host/main.cpp host/horn_songs.cpp host/gathering.cpp host/gathering_logic.cpp host/gathering_art.cpp
         host/gathering_game_art.cpp)
     # One program per region; the launcher picks it by the disc (launcher.cpp, game_program_name).
     set(MHF_MHFU_PROGRAM_NAME "mhfu" CACHE STRING "File name of the Freedom Unite program: mhfu (EU), mhfu-us (NA), mhfu-jp (JP) or mhfu-fuc (FUComplete)")
