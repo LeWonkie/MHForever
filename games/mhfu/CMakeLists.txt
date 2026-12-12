@@ -13,6 +13,11 @@ mhf_target_warnings(mhfu_extract_overlays)
 add_library(mhf_game_mhfu INTERFACE)
 target_link_libraries(mhf_game_mhfu INTERFACE mhf_psp mhf_mhfu_data)
 
+option(MHF_MHFU_HALL_LAB "Build the offline ULES01213 extended hall experiment" OFF)
+if(MHF_MHFU_HALL_LAB)
+    add_subdirectory(research/extended_hall)
+endif()
+
 if(MHF_BUILD_TESTS)
     # The runtime scenarios need region metadata, not a recompiled executable or an ISO. It is made by a program that
     # runs during the build, so not when building for another system (Android).
