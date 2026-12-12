@@ -14,16 +14,18 @@ constexpr std::array<unsigned, 2> bank_offsets{0x150, 0x1d0};
 struct Node {
     std::uint32_t address;
     int parent;
+    unsigned tree;
+    bool operator==(const Node&) const = default;
 };
 
 // The native lookup traverses sibling and child links. Require unique keys,
 // canonical disjoint RAM ranges and consistent parents before touching banks.
-bool read_nodes(psp::Runtime& rt, std::uint32_t player, std::vector<Node>& nodes) {
+bool read_tree(psp::Runtime& rt, std::uint32_t player, unsigned tree, unsigned offset,
+               std::set<std::uint32_t>& starts, std::vector<Node>& nodes) {
     auto& mem = rt.memory();
-    const auto root = mem.load32(player + 0x80 + 0x110);
+    const auto root = mem.load32(player + offset);
     if (!root) return false;
-    std::vector<Node> pending{{root, -1}};
-    std::set<std::uint32_t> starts;
+    std::vector<Node> pending{{root, -1, tree}};
     std::set<std::uint16_t> keys;
     while (!pending.empty()) {
         const auto node = pending.back();
@@ -39,26 +41,43 @@ bool read_nodes(psp::Runtime& rt, std::uint32_t player, std::vector<Node>& nodes
         if (!keys.insert(mem.load16(p + 0x114)).second ||
             mem.load32(p + 0x144) != (node.parent < 0 ? 0u : nodes[node.parent].address)) return false;
         const auto sibling = mem.load32(p + 0x148), child = mem.load32(p + 0x14c);
-        if (sibling) pending.push_back({sibling, node.parent});
-        if (child) pending.push_back({child, static_cast<int>(nodes.size())});
+        if (sibling) pending.push_back({sibling, node.parent, tree});
+        if (child) pending.push_back({child, static_cast<int>(nodes.size()), tree});
         nodes.push_back(node);
+    }
+    return true;
+}
+
+bool read_nodes(psp::Runtime& rt, std::uint32_t player, const HallEquipmentLayout& layout,
+                std::vector<Node>& nodes) {
+    auto& mem = rt.memory();
+    if (player != mem.canonical(player) || !mem.contains(player, 0x1120)) return false;
+    std::set<std::uint32_t> starts;
+    if (!read_tree(rt, player, 0, 0x190, starts, nodes)) return false;
+    for (unsigned i = 0; i < layout.size(); ++i) {
+        const unsigned offset = layout[i];
+        if (!offset) continue;
+        const unsigned base = i == 5 ? 0xf80 : 0x8d0 + 0x140*i;
+        if (offset % 4 || offset < base || offset >= base + 0x140 ||
+            !read_tree(rt, player, i + 1, offset, starts, nodes)) return false;
     }
     return true;
 }
 }
 
-std::optional<HallHierarchyPose> hall_capture_hierarchy(psp::Runtime& rt, unsigned slot) {
+std::optional<HallHierarchyPose> hall_capture_hierarchy(psp::Runtime& rt, unsigned slot,
+    const HallEquipmentLayout& layout) {
     const auto player = hall_guest_pose(rt, slot);
     if (!player) return std::nullopt;
     auto& mem = rt.memory();
-    if (player->player != mem.canonical(player->player) || !mem.contains(player->player, 0x1120))
-        return std::nullopt;
     std::vector<Node> nodes;
-    if (!read_nodes(rt, player->player, nodes)) return std::nullopt;
+    if (!read_nodes(rt, player->player, layout, nodes)) return std::nullopt;
     HallHierarchyPose pose;
+    pose.layout = layout;
     pose.player = *player;
     for (const auto& node : nodes) {
         auto& joint = pose.joints.emplace_back();
+        joint.tree = node.tree;
         joint.parent = node.parent;
         joint.key = mem.load16(node.address + 0x114);
         for (unsigned j = 0; j < joint.bind.size(); ++j)
@@ -76,8 +95,22 @@ std::optional<HallHierarchyPose> hall_capture_hierarchy(psp::Runtime& rt, unsign
     return pose;
 }
 
+HallFrameCheck hall_compare_progression(const HallPoseFrame& control, const HallPoseFrame& control_next,
+    const HallPoseFrame& restored, const HallPoseFrame& restored_next) noexcept {
+    if (!control.peer_generation || control.tick == UINT64_MAX || control_next.tick != control.tick + 1 ||
+        restored.tick != control.tick || restored_next.tick != control_next.tick ||
+        !control.pose.player.player || control.pose.joints.empty()) return HallFrameCheck::incomparable;
+    for (const auto* f : {&control_next, &restored, &restored_next}) {
+        if (f->peer_generation != control.peer_generation || f->pose.player.player != control.pose.player.player ||
+            f->pose.layout != control.pose.layout || f->pose.joints.empty()) return HallFrameCheck::incomparable;
+    }
+    if (control.pose != restored.pose) return HallFrameCheck::initial_mismatch;
+    return control_next.pose == restored_next.pose ? HallFrameCheck::matched : HallFrameCheck::progression_mismatch;
+}
+
 HallMotionSeek HallGuestAsyncLoader::restore_hierarchy(const HallRefreshRequest& request,
-    std::uint64_t generation, unsigned slot, const HallHierarchyPose& saved, const psp::Context& interrupted) noexcept {
+    std::uint64_t generation, unsigned slot, const HallHierarchyPose& saved, const psp::Context& interrupted,
+    const HallEquipmentLayout& layout) noexcept {
     bool writing = false;
     try {
         if (!owns_native(generation) || !current(request) || !commit_evidence(request).complete())
@@ -92,7 +125,9 @@ HallMotionSeek HallGuestAsyncLoader::restore_hierarchy(const HallRefreshRequest&
         if (!resolve || runtime_.active_overlay_at(*resolve) || !runtime_.lookup(*resolve) ||
             !mem.contains(vtable, 0x24) || mem.load32(vtable + 0x20) != *resolve) return HallMotionSeek::deferred;
         std::array<std::uint32_t, 2> clips{};
-        const auto root = mem.load32(pose->player + 0x190);
+        std::vector<Node> nodes;
+        if (saved.layout != layout || !read_nodes(runtime_, pose->player, layout, nodes) ||
+            nodes.size() != saved.joints.size()) return HallMotionSeek::deferred;
         const std::array bound{mem.load32(pose->player + 0xb8), mem.load32(pose->player + 0xf8)};
         // Validate the words that will actually be copied, before entering guest code.
         for (unsigned i = 0; i < 2; ++i) {
@@ -109,9 +144,12 @@ HallMotionSeek HallGuestAsyncLoader::restore_hierarchy(const HallRefreshRequest&
             if (!owns_native(generation) || !current(request) || !commit_evidence(request).complete() ||
                 hall_guest_pose(runtime_, slot) != pose || mem.load32(pose->player) != vtable ||
                 mem.load32(vtable + 0x20) != *resolve || runtime_.active_overlay_at(*resolve) ||
-                !runtime_.lookup(*resolve) || mem.load32(pose->player + 0x190) != root ||
+                !runtime_.lookup(*resolve) ||
                 mem.load32(pose->player + 0xb8) != bound[0] || mem.load32(pose->player + 0xf8) != bound[1] ||
                 clips[i] != bound[i]) return HallMotionSeek::deferred;
+            std::vector<Node> observed;
+            if (!read_nodes(runtime_, pose->player, layout, observed) || observed != nodes)
+                return HallMotionSeek::deferred;
         }
         // No more guest callbacks between validation and the bank copy.
         for (unsigned i = 0; i < 2; ++i) {
@@ -121,12 +159,10 @@ HallMotionSeek HallGuestAsyncLoader::restore_hierarchy(const HallRefreshRequest&
                 !mem.contains(clips[i], 0x14) || mem.load32(clips[i] + 0x10) != saved.player.duration[i] ||
                 mem.load32(pose->player + 0xb8 + i * 0x40) != clips[i]) return HallMotionSeek::deferred;
         }
-        std::vector<Node> nodes;
-        if (!read_nodes(runtime_, pose->player, nodes) || nodes.size() != saved.joints.size())
-            return HallMotionSeek::deferred;
         for (unsigned i = 0; i < nodes.size(); ++i) {
             const auto& joint = saved.joints[i];
-            if (nodes[i].parent != joint.parent || mem.load16(nodes[i].address + 0x114) != joint.key)
+            if (nodes[i].tree != joint.tree || nodes[i].parent != joint.parent ||
+                mem.load16(nodes[i].address + 0x114) != joint.key)
                 return HallMotionSeek::deferred;
             for (unsigned j = 0; j < joint.bind.size(); ++j)
                 if (mem.load32(nodes[i].address + 0x120 + j * 4) != joint.bind[j])

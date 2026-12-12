@@ -53,19 +53,35 @@ std::optional<HallGuestPoseSnapshot> hall_guest_pose(psp::Runtime&, unsigned slo
 // integer chain cursors only. A partial seek requires transaction rollback.
 enum class HallMotionSeek { deferred, restored, uncertain };
 struct HallJointPose {
+    unsigned tree{}; // 0 = player, 1..5 = body parts, 6 = held equipment
+    bool operator==(const HallJointPose&) const = default;
     std::uint16_t key{};
     int parent{};
     std::array<std::uint32_t, 9> bind{};
     std::array<std::array<std::uint32_t, 19>, 2> banks{};
 };
+// Player-relative pointer fields supplied by a verified layout. Zero omits
+// a part. No secondary pointer field is inferred from a model block's size.
+using HallEquipmentLayout = std::array<unsigned, 6>;
 struct HallHierarchyPose {
+    HallEquipmentLayout layout{};
+    bool operator==(const HallHierarchyPose&) const = default;
     HallGuestPoseSnapshot player;
     std::vector<HallJointPose> joints;
     // Scalar chain words from cursor to blend accumulator; excludes the clip pointer.
     std::array<std::array<std::uint32_t, 10>, 2> chains{};
     std::array<std::uint16_t, 2> flags{};
 };
-std::optional<HallHierarchyPose> hall_capture_hierarchy(psp::Runtime&, unsigned slot);
+std::optional<HallHierarchyPose> hall_capture_hierarchy(psp::Runtime&, unsigned slot,
+    const HallEquipmentLayout& layout = {});
+struct HallPoseFrame {
+    std::uint64_t peer_generation, tick;
+    HallHierarchyPose pose;
+};
+enum class HallFrameCheck { incomparable, initial_mismatch, progression_mismatch, matched };
+// Compare a replay against a separate, uninterrupted control run. Never tick the guest here.
+HallFrameCheck hall_compare_progression(const HallPoseFrame& control, const HallPoseFrame& control_next,
+    const HallPoseFrame& restored, const HallPoseFrame& restored_next) noexcept;
 class HallGuestAsyncLoader : public HallAsyncOperations {
 public:
     explicit HallGuestAsyncLoader(HallGuestCalls& calls) : runtime_(calls.runtime_), calls_(calls) {}
@@ -79,7 +95,7 @@ public:
     Load poll_load(const HallRefreshRequest&, std::uint64_t generation) noexcept final;
 protected:
     HallMotionSeek restore_hierarchy(const HallRefreshRequest&, std::uint64_t generation, unsigned slot,
-        const HallHierarchyPose&, const psp::Context&) noexcept;
+        const HallHierarchyPose&, const psp::Context&, const HallEquipmentLayout& layout = {}) noexcept;
     virtual HallReloadReadiness boundary_evidence(const HallRefreshRequest&) noexcept = 0;
     struct ReservationCandidate {
         unsigned slot = 0;

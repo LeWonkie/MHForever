@@ -1,6 +1,6 @@
 # Extended Gathering Hall — Phase 1B research update
 
-**Status:** static feasibility research; no implementation or in-game validation of the proposed features.  
+**Status:** static research and offline prototypes. No gameplay hook enabled or in-game validation.
 **Scope:** FUComplete v1.4.0 (ULJM05500-FUC). Other regional builds require independent verification.
 
 This is an unofficial research note for [MHForever](https://github.com/Mango77x/MHForever), reconstructed from the Phase 1B investigation record. It is not an upstream proposal or a production patch.
@@ -124,6 +124,14 @@ The bridge now shares a nonblocking reservation between its direct calls and asy
 The integer seek path now checks the expected intermediate pose, skeleton root, clip bindings, dispatch targets and overlay generation after each guest call. It rechecks the first clip's duration after resolving the second. A mismatch before seeking defers the operation. Once a seek has started, a mismatch stops the sequence with an uncertain result requiring caller rollback.
 
 The blended hierarchy path checks the reservation, peer, queue, frame evidence and bindings after each resolver call. It rejects inconsistent copies of cursor, rate, duration or transition count before writing. Synthetic tests simulate departure, invalidation of the first clip, an action change after one seek, a newly queued job, a replaced skeleton root and inconsistent saved data. They do not establish native exclusivity or next-frame visual continuity. No hook is enabled.
+
+### Secondary hierarchies and one-tick comparison (12 December 2026)
+
+The offline bridge accepts an explicit layout for five body parts and one held item. Each nonzero field selects a root pointer within that part's model block. The test offsets are synthetic. No native secondary layout is supplied by default. A verified provider must establish field semantics, ownership and compatible joint formats before enabling any part.
+
+Capture and restore use a shared address-range check across all selected trees, with separate key namespaces. They reject missing roots, overlaps, cycles, incompatible bind data and tree changes during motion resolution. All selected joints must pass before any bank write. Only the two pose banks are transferred for secondary trees. Destination links stay intact. Independent secondary animation clocks and different bind poses are unsupported.
+
+For a replay check, capture the same remote player at simulation ticks N and N+1 in an uninterrupted run and in a restored run with identical inputs. Supply the same peer generation, player address and layout. The comparator distinguishes incomparable samples, a bad starting pose and divergence on the next tick. It compares captured words exactly, including both banks, and never invokes an extra game tick. Tests use synthetic samples for a blend countdown and equipment motion, including a frozen attachment, skipped tick and changed peer generation. A match does not establish rendered continuity. Recording paired native traces and verifying the six root fields remain open.
 
 ## Next technical milestones
 

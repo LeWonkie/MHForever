@@ -34,7 +34,7 @@ protected:
 };
 constexpr std::uint32_t clip = 0x08898000;
 bool fail_second_seek = false;
-enum class Fault { none, leave, invalidate_first, change_action, queue_job, replace_root };
+enum class Fault { none, leave, invalidate_first, change_action, queue_job, replace_root, detach };
 Fault fault = Fault::none;
 unsigned resolves = 0, seeks = 0;
 void resolve_clip(Runtime& rt, Context& ctx) {
@@ -42,6 +42,7 @@ void resolve_clip(Runtime& rt, Context& ctx) {
     auto& mem = rt.memory();
     if (fault == Fault::leave) mem.store32(manager_address + 0x10, 0);
     if (fault == Fault::replace_root) mem.store32(ctx.gpr[4] + 0x190, 0);
+    if (fault == Fault::detach) mem.store32(ctx.gpr[4] + 0xf80, 0);
     if (fault == Fault::invalidate_first && ctx.gpr[5] == 1) mem.store32(clip + 0x10, 0);
     if (fault == Fault::queue_job) mem.store32(mem.load32(*region::mh_hall_job_queue), 1);
     ctx.gpr[2] = clip + 32 * ctx.gpr[5];
@@ -253,6 +254,66 @@ int main() {
     MHF_CHECK(hall_guest_pose(rt, 1) == hierarchy->player);
     MHF_CHECK(mem.load32(player + 0xb4) == std::bit_cast<std::uint32_t>(0.25f));
     MHF_CHECK(mem.load32(rebound_child + 0x144) == rebound && mem.load32(player + 0xf8) == clip + 32);
+    // Synthetic pointer fields only. All six trees intentionally reuse joint key zero.
+    constexpr HallEquipmentLayout parts{0x8d0, 0xa10, 0xb50, 0xc90, 0xdd0, 0xf80};
+    constexpr auto source = root + 0x3000u, target = root + 0x5000u;
+    for (unsigned i = 0; i < parts.size(); ++i) {
+        mem.store32(player + parts[i], source + 0x300*i);
+        mem.store32(source + 0x300*i + 0x150, 100 + i);
+        mem.store32(source + 0x300*i + 0x218, 200 + i);
+    }
+    const auto full = hall_capture_hierarchy(rt, 1, parts);
+    MHF_CHECK(full && full->joints.size() == 8);
+    if (!full) return 1;
+    auto invalid = parts;
+    invalid[1] = parts[0];
+    MHF_CHECK(!hall_capture_hierarchy(rt, 1, invalid));
+    mem.store32(player + parts.back(), source + 4);
+    MHF_CHECK(!hall_capture_hierarchy(rt, 1, parts));
+    for (unsigned i = 0; i < parts.size(); ++i) mem.store32(player + parts[i], target + 0x300*i);
+    mem.store32(rebound + 0x150, 0);
+    constexpr auto last = target + 5*0x300;
+    mem.store32(last + 0x120, 42);
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *full, ctx, parts) == HallMotionSeek::deferred);
+    MHF_CHECK(!mem.load32(rebound + 0x150) && !mem.load32(target + 0x150));
+    mem.store32(last + 0x120, 0);
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *full, ctx) == HallMotionSeek::deferred);
+    fault = Fault::detach;
+    resolves = 0;
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *full, ctx, parts) == HallMotionSeek::deferred);
+    MHF_CHECK(resolves == 1 && !mem.load32(rebound + 0x150) && !mem.load32(target + 0x150));
+    fault = Fault::none;
+    mem.store32(player + parts.back(), last);
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *full, ctx, parts) == HallMotionSeek::restored);
+    const auto after = hall_capture_hierarchy(rt, 1, parts);
+    MHF_CHECK(after == full && mem.load32(player + parts.back()) == last);
+    if (!after) return 1;
+
+    // Independent expected step: one blend tick and a change to the final attachment.
+    const HallPoseFrame control{7, 42, *full}, restored{7, 42, *after};
+    HallPoseFrame expected{7, 43, *full};
+    expected.pose.chains[0][8] = expected.pose.player.transition_count[0] = 2;
+    expected.pose.joints.back().banks[1].back() = 206;
+    mem.store32(player + 0xb0, 2);
+    mem.store32(last + 0x218, 206);
+    const auto stepped = hall_capture_hierarchy(rt, 1, parts);
+    MHF_CHECK(stepped.has_value());
+    if (!stepped) return 1;
+    HallPoseFrame observed{7, 43, *stepped};
+    MHF_CHECK(hall_compare_progression(control, expected, restored, observed) == HallFrameCheck::matched);
+    observed.pose.joints.back().banks[1].back() = 205;
+    MHF_CHECK(hall_compare_progression(control, expected, restored, observed) == HallFrameCheck::progression_mismatch);
+    observed.pose = *after;
+    MHF_CHECK(hall_compare_progression(control, expected, restored, observed) == HallFrameCheck::progression_mismatch);
+    observed.tick = 44;
+    MHF_CHECK(hall_compare_progression(control, expected, restored, observed) == HallFrameCheck::incomparable);
+    observed = expected;
+    observed.peer_generation++;
+    MHF_CHECK(hall_compare_progression(control, expected, restored, observed) == HallFrameCheck::incomparable);
+    auto wrong = restored;
+    wrong.pose.flags[0] ^= 1;
+    MHF_CHECK(hall_compare_progression(control, expected, wrong, expected) == HallFrameCheck::initial_mismatch);
+    mem.store32(player + 0xb0, 3);
     loader.boundary = false;
     mem.store8(record, 1); // staged only after reserving the vacant slot
     for (unsigned step = 0; step < 7; ++step)
