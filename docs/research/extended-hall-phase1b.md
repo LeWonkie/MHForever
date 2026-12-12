@@ -119,6 +119,12 @@ The FUC adapter reads all eight native lobby job headers at reservation, around 
 
 The bridge now shares a nonblocking reservation between its direct calls and async providers. A contending call returns to its caller without touching guest state, including reentry during a load. An independently verified dispatcher remains mandatory: an uninstrumented direct guest call can still bypass the bridge. The guarded hierarchy restore handles the main player skeleton with matching joint order, parentage, keys and bind inputs. It transfers both matrix/vector banks and scalar chain state for fractional and blended poses after both rebound clips resolve. It preserves destination pointers. Game-free tests exercise a competing release, a cyclic hierarchy, a late bind mismatch and a compatible blended pose. Coverage of immediate guest callers, secondary equipment hierarchies and native next-frame progression remains open. The hook stays disabled.
 
+### Rechecking motion state after guest callbacks (12 December 2026)
+
+The integer seek path now checks the expected intermediate pose, skeleton root, clip bindings, dispatch targets and overlay generation after each guest call. It rechecks the first clip's duration after resolving the second. A mismatch before seeking defers the operation. Once a seek has started, a mismatch stops the sequence with an uncertain result requiring caller rollback.
+
+The blended hierarchy path checks the reservation, peer, queue, frame evidence and bindings after each resolver call. It rejects inconsistent copies of cursor, rate, duration or transition count before writing. Synthetic tests simulate departure, invalidation of the first clip, an action change after one seek, a newly queued job, a replaced skeleton root and inconsistent saved data. They do not establish native exclusivity or next-frame visual continuity. No hook is enabled.
+
 ## Next technical milestones
 
 1. Resolve remaining native resource ownership and dispatcher arbitration, establish an independent staging lifetime, verify the native pose coordinate convention and safe frame-boundary commit/rollback.

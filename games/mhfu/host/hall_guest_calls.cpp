@@ -122,6 +122,24 @@ HallMotionSeek HallGuestCalls::seek_motion(const psp::Context& interrupted, unsi
     const auto vtable = mem.load32(saved.player);
     if (!mem.contains(vtable, 0x24) || mem.load32(vtable + 0x20) != *resolve) return HallMotionSeek::deferred;
     std::array<std::uint32_t, 2> clips{};
+    auto expected = *current;
+    const auto overlay_generation = rt.overlay_activations();
+    const auto root = mem.load32(saved.player + 0x190);
+    std::array bound{mem.load32(saved.player + 0xb8), mem.load32(saved.player + 0xf8)};
+    // Guest callbacks may yield even when other bridge consumers are excluded.
+    // Recheck earlier clips too: resolving the second can invalidate the first.
+    const auto stable = [&](unsigned resolved) {
+        if (rt.overlay_activations() != overlay_generation || hall_guest_pose(rt, slot) != expected ||
+            mem.load32(saved.player + 0x190) != root || mem.load32(saved.player) != vtable ||
+            mem.load32(vtable + 0x20) != *resolve || rt.active_overlay_at(*resolve) ||
+            rt.active_overlay_at(*seek) || !rt.lookup(*resolve) || !rt.lookup(*seek)) return false;
+        for (unsigned j = 0; j < clips.size(); ++j) {
+            if (mem.load32(saved.player + 0xb8 + 0x40*j) != bound[j]) return false;
+            if (j < resolved && (!mem.contains(clips[j], 0x14) ||
+                mem.load32(clips[j] + 0x10) != saved.duration[j])) return false;
+        }
+        return true;
+    };
     bool started = false;
     try {
         for (unsigned i = 0; i < clips.size(); ++i) {
@@ -130,8 +148,7 @@ HallMotionSeek HallGuestCalls::seek_motion(const psp::Context& interrupted, unsi
             ctx.gpr[5] = saved.motion[i];
             rt.call(ctx, *resolve);
             clips[i] = ctx.gpr[2];
-            if (!mem.contains(clips[i], 0x14) || mem.load32(clips[i] + 0x10) != saved.duration[i])
-                return HallMotionSeek::deferred;
+            if (!stable(i + 1)) return HallMotionSeek::deferred;
         }
         for (unsigned i = 0; i < clips.size(); ++i) {
             auto ctx = interrupted;
@@ -142,10 +159,15 @@ HallMotionSeek HallGuestCalls::seek_motion(const psp::Context& interrupted, unsi
             ctx.gpr[8] = i;
             started = true;
             rt.call(ctx, *seek);
+            expected.cursor[i] = saved.cursor[i];
+            expected.duration[i] = saved.duration[i];
+            expected.rate[i] = saved.rate[i];
+            expected.transition_count[i] = saved.transition_count[i];
+            expected.transition_flag[i] = saved.transition_flag[i];
+            bound[i] = clips[i];
+            if (!stable(2)) return HallMotionSeek::uncertain;
         }
-        if (hall_guest_pose(rt, slot) == saved &&
-            mem.load32(saved.player + 0xb8) == clips[0] && mem.load32(saved.player + 0xf8) == clips[1])
-            return HallMotionSeek::restored;
+        return HallMotionSeek::restored;
     } catch (...) {
         // A seek can have written guest state before failing.
     }

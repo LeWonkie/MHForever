@@ -92,17 +92,28 @@ HallMotionSeek HallGuestAsyncLoader::restore_hierarchy(const HallRefreshRequest&
         if (!resolve || runtime_.active_overlay_at(*resolve) || !runtime_.lookup(*resolve) ||
             !mem.contains(vtable, 0x24) || mem.load32(vtable + 0x20) != *resolve) return HallMotionSeek::deferred;
         std::array<std::uint32_t, 2> clips{};
+        const auto root = mem.load32(pose->player + 0x190);
+        const std::array bound{mem.load32(pose->player + 0xb8), mem.load32(pose->player + 0xf8)};
+        // Validate the words that will actually be copied, before entering guest code.
+        for (unsigned i = 0; i < 2; ++i) {
+            if (saved.chains[i][0] != saved.player.cursor[i] || saved.chains[i][1] != saved.player.rate[i] ||
+                saved.chains[i][2] != saved.player.duration[i] || saved.chains[i][8] != saved.player.transition_count[i])
+                return HallMotionSeek::deferred;
+        }
         for (unsigned i = 0; i < 2; ++i) {
             auto ctx = interrupted;
             ctx.gpr[4] = pose->player;
             ctx.gpr[5] = pose->motion[i];
             runtime_.call(ctx, *resolve);
             clips[i] = ctx.gpr[2];
+            if (!owns_native(generation) || !current(request) || !commit_evidence(request).complete() ||
+                hall_guest_pose(runtime_, slot) != pose || mem.load32(pose->player) != vtable ||
+                mem.load32(vtable + 0x20) != *resolve || runtime_.active_overlay_at(*resolve) ||
+                !runtime_.lookup(*resolve) || mem.load32(pose->player + 0x190) != root ||
+                mem.load32(pose->player + 0xb8) != bound[0] || mem.load32(pose->player + 0xf8) != bound[1] ||
+                clips[i] != bound[i]) return HallMotionSeek::deferred;
         }
-        // Resolution can enter guest code. All remaining work is host memory
-        // access on the serialized dispatcher, with no scheduler callback.
-        if (!owns_native(generation) || !current(request) || !commit_evidence(request).complete() ||
-            hall_guest_pose(runtime_, slot) != pose) return HallMotionSeek::deferred;
+        // No more guest callbacks between validation and the bank copy.
         for (unsigned i = 0; i < 2; ++i) {
             const auto frame = std::bit_cast<float>(saved.player.cursor[i]);
             const auto duration = std::bit_cast<float>(saved.player.duration[i]);

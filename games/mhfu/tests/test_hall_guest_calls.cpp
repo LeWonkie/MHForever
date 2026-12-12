@@ -34,10 +34,21 @@ protected:
 };
 constexpr std::uint32_t clip = 0x08898000;
 bool fail_second_seek = false;
-void resolve_clip(Runtime&, Context& ctx) {
+enum class Fault { none, leave, invalidate_first, change_action, queue_job, replace_root };
+Fault fault = Fault::none;
+unsigned resolves = 0, seeks = 0;
+void resolve_clip(Runtime& rt, Context& ctx) {
+    ++resolves;
+    auto& mem = rt.memory();
+    if (fault == Fault::leave) mem.store32(manager_address + 0x10, 0);
+    if (fault == Fault::replace_root) mem.store32(ctx.gpr[4] + 0x190, 0);
+    if (fault == Fault::invalidate_first && ctx.gpr[5] == 1) mem.store32(clip + 0x10, 0);
+    if (fault == Fault::queue_job) mem.store32(mem.load32(*region::mh_hall_job_queue), 1);
     ctx.gpr[2] = clip + 32 * ctx.gpr[5];
 }
 void seek_clip(Runtime& rt, Context& ctx) {
+    ++seeks;
+    if (fault == Fault::change_action) rt.memory().store8(ctx.gpr[4] - 0x80 + 0x298, 1);
     const auto i = ctx.gpr[8];
     MHF_CHECK(i < 2 && ctx.gpr[7] == 0);
     if (i > 1 || (i == 1 && fail_second_seek)) return;
@@ -145,6 +156,21 @@ int main() {
     MHF_CHECK(bridge.seek_motion(ctx, 1, *saved_pose, ready) == HallMotionSeek::deferred);
     MHF_CHECK(!mem.load32(player + 0x90));
     mem.store32(clip + 32 + 0x10, length);
+    fault = Fault::leave;
+    resolves = seeks = 0;
+    MHF_CHECK(bridge.seek_motion(ctx, 1, *saved_pose, ready) == HallMotionSeek::deferred);
+    MHF_CHECK(resolves == 1 && seeks == 0);
+    mem.store32(manager_address + 0x10, player);
+    fault = Fault::invalidate_first;
+    MHF_CHECK(bridge.seek_motion(ctx, 1, *saved_pose, ready) == HallMotionSeek::deferred);
+    MHF_CHECK(seeks == 0);
+    mem.store32(clip + 0x10, length);
+    fault = Fault::change_action;
+    seeks = 0;
+    MHF_CHECK(bridge.seek_motion(ctx, 1, *saved_pose, ready) == HallMotionSeek::uncertain);
+    MHF_CHECK(seeks == 1 && !mem.load32(player + 0xd0));
+    mem.store8(player + 0x298, 0);
+    fault = Fault::none;
     fail_second_seek = true;
     MHF_CHECK(bridge.seek_motion(ctx, 1, *saved_pose, ready) == HallMotionSeek::uncertain);
     fail_second_seek = false;
@@ -206,6 +232,21 @@ int main() {
     MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *hierarchy, ctx) == HallMotionSeek::deferred);
     MHF_CHECK(!mem.load32(rebound + 0x150) && !mem.load32(player + 0x90));
     mem.store32(rebound_child + 0x120, 171);
+    fault = Fault::queue_job;
+    resolves = 0;
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *hierarchy, ctx) == HallMotionSeek::deferred);
+    MHF_CHECK(resolves == 1 && !mem.load32(rebound + 0x150));
+    mem.store32(jobs, 0);
+    fault = Fault::replace_root;
+    resolves = 0;
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *hierarchy, ctx) == HallMotionSeek::deferred);
+    MHF_CHECK(resolves == 1 && !mem.load32(rebound + 0x150));
+    mem.store32(player + 0x190, rebound);
+    fault = Fault::none;
+    auto stale = *hierarchy;
+    stale.chains[1][0] = 0x7fc00000; // raw cursor disagrees with the validated snapshot
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, stale, ctx) == HallMotionSeek::deferred);
+    MHF_CHECK(!mem.load32(rebound + 0x150) && !mem.load32(player + 0x90));
     MHF_CHECK(loader.restore_hierarchy(request, 2, 1, *hierarchy, ctx) == HallMotionSeek::deferred);
     MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *hierarchy, ctx) == HallMotionSeek::restored);
     MHF_CHECK(mem.load32(rebound + 0x150) == 43 && mem.load32(rebound_child + 0x218) == 91);
