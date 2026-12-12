@@ -60,9 +60,10 @@ struct HallJointPose {
     std::array<std::uint32_t, 9> bind{};
     std::array<std::array<std::uint32_t, 19>, 2> banks{};
 };
-// Player-relative pointer fields supplied by a verified layout. Zero omits
-// a part. No secondary pointer field is inferred from a model block's size.
+// Empty selects the main tree only. Equipment mode requires the complete
+// FUC layout and validates all seven model headers before copying any pose.
 using HallEquipmentLayout = std::array<unsigned, 6>;
+std::optional<HallEquipmentLayout> hall_fuc_equipment_layout() noexcept;
 struct HallHierarchyPose {
     HallEquipmentLayout layout{};
     bool operator==(const HallHierarchyPose&) const = default;

@@ -42,7 +42,7 @@ void resolve_clip(Runtime& rt, Context& ctx) {
     auto& mem = rt.memory();
     if (fault == Fault::leave) mem.store32(manager_address + 0x10, 0);
     if (fault == Fault::replace_root) mem.store32(ctx.gpr[4] + 0x190, 0);
-    if (fault == Fault::detach) mem.store32(ctx.gpr[4] + 0xf80, 0);
+    if (fault == Fault::detach) mem.store32(ctx.gpr[4] + 0x1090, 0);
     if (fault == Fault::invalidate_first && ctx.gpr[5] == 1) mem.store32(clip + 0x10, 0);
     if (fault == Fault::queue_job) mem.store32(mem.load32(*region::mh_hall_job_queue), 1);
     ctx.gpr[2] = clip + 32 * ctx.gpr[5];
@@ -87,6 +87,7 @@ int main() {
     MHF_CHECK(!bridge.mapped(rt));
     MHF_CHECK(!bridge.invoke(rt, ctx, HallGuestStep::exchange, args, true, true));
     if (!entries[0]) {
+        MHF_CHECK(!hall_fuc_equipment_layout());
         MHF_CHECK(std::none_of(entries.begin(), entries.end(), [](auto a) { return a.has_value(); }));
         MHF_CHECK(calls == 0);
         return mhf::test::finish("test_hall_guest_calls_unmapped");
@@ -202,8 +203,8 @@ int main() {
     MHF_CHECK(!async.start(request, true));
     loader.dispatcher = true;
     MHF_CHECK(async.start(request, true));
-    constexpr auto root = 0x088b0000u, child = root + 0x300u;
-    constexpr auto rebound = root + 0x1000u, rebound_child = rebound + 0x300u;
+    constexpr auto root = 0x088b0000u, child = root + 0x250u;
+    constexpr auto rebound = root + 0x1000u, rebound_child = rebound + 0x250u;
     mem.store32(player + 0x190, root);
     mem.store32(root + 0x14c, child);
     mem.store32(child + 0x144, root);
@@ -254,11 +255,16 @@ int main() {
     MHF_CHECK(hall_guest_pose(rt, 1) == hierarchy->player);
     MHF_CHECK(mem.load32(player + 0xb4) == std::bit_cast<std::uint32_t>(0.25f));
     MHF_CHECK(mem.load32(rebound_child + 0x144) == rebound && mem.load32(player + 0xf8) == clip + 32);
-    // Synthetic pointer fields only. All six trees intentionally reuse joint key zero.
-    constexpr HallEquipmentLayout parts{0x8d0, 0xa10, 0xb50, 0xc90, 0xdd0, 0xf80};
+    // Synthetic RAM, FUC field offsets. Keys may repeat across different models.
+    constexpr HallEquipmentLayout parts{0x9e0, 0xb20, 0xc60, 0xda0, 0xee0, 0x1090};
+    MHF_CHECK(hall_fuc_equipment_layout() == parts);
+    mem.store16(player + 0x1a0, 1);
+    mem.store32(player + 0x1a4, 2);
     constexpr auto source = root + 0x3000u, target = root + 0x5000u;
     for (unsigned i = 0; i < parts.size(); ++i) {
         mem.store32(player + parts[i], source + 0x300*i);
+        mem.store16(player + parts[i] + 0x10, 1);
+        mem.store32(player + parts[i] + 0x14, 1);
         mem.store32(source + 0x300*i + 0x150, 100 + i);
         mem.store32(source + 0x300*i + 0x218, 200 + i);
     }
@@ -266,6 +272,10 @@ int main() {
     MHF_CHECK(full && full->joints.size() == 8);
     if (!full) return 1;
     auto invalid = parts;
+    invalid[1] = 0;
+    MHF_CHECK(!hall_capture_hierarchy(rt, 1, invalid));
+    invalid[1] = 0xa10; // a valid model base, but not its root table
+    MHF_CHECK(!hall_capture_hierarchy(rt, 1, invalid));
     invalid[1] = parts[0];
     MHF_CHECK(!hall_capture_hierarchy(rt, 1, invalid));
     mem.store32(player + parts.back(), source + 4);
@@ -273,6 +283,21 @@ int main() {
     for (unsigned i = 0; i < parts.size(); ++i) mem.store32(player + parts[i], target + 0x300*i);
     mem.store32(rebound + 0x150, 0);
     constexpr auto last = target + 5*0x300;
+    const auto header = player + parts.back();
+    for (unsigned roots : {0u, 2u, 5u}) {
+        mem.store16(header + 0x10, static_cast<std::uint16_t>(roots));
+        MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *full, ctx, parts) == HallMotionSeek::deferred);
+    }
+    mem.store16(header + 0x10, 1);
+    for (unsigned count : {0u, 2u, 1024u, 0xffffffffu}) {
+        mem.store32(header + 0x14, count);
+        MHF_CHECK(!hall_capture_hierarchy(rt, 1, parts));
+    }
+    mem.store32(header + 0x14, 1);
+    mem.store32(header, target + 0x220); // overlaps only the tail of the first joint
+    MHF_CHECK(!hall_capture_hierarchy(rt, 1, parts));
+    mem.store32(header, last);
+    MHF_CHECK(!mem.load32(rebound + 0x150) && !mem.load32(target + 0x150));
     mem.store32(last + 0x120, 42);
     MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *full, ctx, parts) == HallMotionSeek::deferred);
     MHF_CHECK(!mem.load32(rebound + 0x150) && !mem.load32(target + 0x150));
@@ -314,6 +339,39 @@ int main() {
     wrong.pose.flags[0] ^= 1;
     MHF_CHECK(hall_compare_progression(control, expected, wrong, expected) == HallFrameCheck::initial_mismatch);
     mem.store32(player + 0xb0, 3);
+    // The FUC attachment update touches bank zero of joints 2 and 3.
+    // Reproduce the observed word locations without invoking an extra guest tick.
+    constexpr auto held = root + 0x8000u;
+    mem.store32(header, held);
+    mem.store32(header + 0x14, 4);
+    for (unsigned i = 1; i < 4; ++i) {
+        const auto joint = held + i * 0x250;
+        mem.store16(joint + 0x114, static_cast<std::uint16_t>(i));
+        mem.store32(joint + 0x144, held);
+        if (i < 3) mem.store32(joint + 0x148, joint + 0x250);
+    }
+    mem.store32(held + 0x14c, held + 0x250);
+    const auto baseline = hall_capture_hierarchy(rt, 1, parts);
+    MHF_CHECK(baseline && baseline->joints.size() == 11);
+    if (!baseline) return 1;
+    const HallPoseFrame start{7, 50, *baseline};
+    mem.store32(held + 0x620, std::bit_cast<std::uint32_t>(1.5f));
+    mem.store32(held + 0x870, std::bit_cast<std::uint32_t>(2.5f));
+    const auto advanced = hall_capture_hierarchy(rt, 1, parts);
+    MHF_CHECK(advanced.has_value());
+    if (!advanced) return 1;
+    const HallPoseFrame reference{7, 51, *advanced};
+    MHF_CHECK(advanced->joints[9].banks[0][12] == std::bit_cast<std::uint32_t>(1.5f));
+    MHF_CHECK(advanced->joints[10].banks[0][12] == std::bit_cast<std::uint32_t>(2.5f));
+    MHF_CHECK(loader.restore_hierarchy(request, 1, 1, *baseline, ctx, parts) == HallMotionSeek::restored);
+    MHF_CHECK(hall_capture_hierarchy(rt, 1, parts) == baseline);
+    mem.store32(held + 0x620, std::bit_cast<std::uint32_t>(1.5f));
+    const auto partial = hall_capture_hierarchy(rt, 1, parts);
+    if (!partial) return 1;
+    MHF_CHECK(hall_compare_progression(start, reference, start, HallPoseFrame{7, 51, *partial})
+              == HallFrameCheck::progression_mismatch);
+    mem.store32(held + 0x870, std::bit_cast<std::uint32_t>(2.5f));
+    MHF_CHECK(hall_capture_hierarchy(rt, 1, parts) == advanced);
     loader.boundary = false;
     mem.store8(record, 1); // staged only after reserving the vacant slot
     for (unsigned step = 0; step < 7; ++step)

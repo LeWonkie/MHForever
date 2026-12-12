@@ -127,11 +127,19 @@ The blended hierarchy path checks the reservation, peer, queue, frame evidence a
 
 ### Secondary hierarchies and one-tick comparison (12 December 2026)
 
-The offline bridge accepts an explicit layout for five body parts and one held item. Each nonzero field selects a root pointer within that part's model block. The test offsets are synthetic. No native secondary layout is supplied by default. A verified provider must establish field semantics, ownership and compatible joint formats before enabling any part.
+The default path captures the main skeleton. The optional FUC equipment path requires all five body parts and the held item. Synthetic RAM fixtures now use the field positions derived from the FUC v1.4.0 executable.
 
 Capture and restore use a shared address-range check across all selected trees, with separate key namespaces. They reject missing roots, overlaps, cycles, incompatible bind data and tree changes during motion resolution. All selected joints must pass before any bank write. Only the two pose banks are transferred for secondary trees. Destination links stay intact. Independent secondary animation clocks and different bind poses are unsupported.
 
-For a replay check, capture the same remote player at simulation ticks N and N+1 in an uninterrupted run and in a restored run with identical inputs. Supply the same peer generation, player address and layout. The comparator distinguishes incomparable samples, a bad starting pose and divergence on the next tick. It compares captured words exactly, including both banks, and never invokes an extra game tick. Tests use synthetic samples for a blend countdown and equipment motion, including a frozen attachment, skipped tick and changed peer generation. A match does not establish rendered continuity. Recording paired native traces and verifying the six root fields remain open.
+For a replay check, capture the same remote player at simulation ticks N and N+1 in an uninterrupted run and in a restored run with identical inputs. Supply the same peer generation, player address and layout. The comparator distinguishes incomparable samples, a bad starting pose and divergence on the next tick. It compares captured words exactly, including both banks, and never invokes an extra game tick. Tests use synthetic samples for a blend countdown and equipment motion, including a frozen attachment, skipped tick and changed peer generation. A match does not establish rendered continuity.
+
+### FUC root tables and attachment updates (12 December 2026)
+
+Static cross-check: body binding iterates parts 0 through 5. Part 0 uses Player+0x80. Parts 1 through 5 use Player+0x8D0 with stride 0x140. Held equipment uses Player+0xF80. Both binding paths call the same constructor, which writes indexed joint pointers from model+0x110, a 16-bit root count at +0x120 and a joint count at +0x124. Cleanup reads the first entry. The six secondary table offsets relative to Player are 0x9E0, 0xB20, 0xC60, 0xDA0, 0xEE0 and 0x1090. These locate fields, not permanent joint addresses.
+
+The offline equipment path accepts only one root per model with every declared joint reachable in a contiguous 0x250-stride range starting at that root. It rejects missing parts, multiple roots, gaps and overlaps, including overlaps beyond the last pose word. This conservative subset may exclude valid native models.
+
+The held-item update accesses the first bank at joint indices 2 and 3. A four-joint fixture exercises writes at root+0x620 and +0x870, restoration and a replay missing one update. No live hook or guest tick is invoked. Paired native traces, confirmation of update ordering and independent resource ownership remain open.
 
 ## Next technical milestones
 

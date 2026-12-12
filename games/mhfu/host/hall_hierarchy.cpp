@@ -8,7 +8,7 @@
 namespace mhf::mhfu {
 namespace {
 namespace region = psp::generated::mhfu_region_data;
-constexpr unsigned joint_bytes = 0x21c;
+constexpr unsigned joint_bytes = 0x250;
 constexpr std::array<unsigned, 2> bank_offsets{0x150, 0x1d0};
 
 struct Node {
@@ -20,17 +20,25 @@ struct Node {
 
 // The native lookup traverses sibling and child links. Require unique keys,
 // canonical disjoint RAM ranges and consistent parents before touching banks.
-bool read_tree(psp::Runtime& rt, std::uint32_t player, unsigned tree, unsigned offset,
+bool read_tree(psp::Runtime& rt, std::uint32_t player, unsigned tree, unsigned offset, bool strict,
                std::set<std::uint32_t>& starts, std::vector<Node>& nodes) {
     auto& mem = rt.memory();
     const auto root = mem.load32(player + offset);
     if (!root) return false;
+    const auto first = nodes.size();
+    const auto count = mem.load32(player + offset + 0x14);
+    // The constructor fills a root table, not a single unconditional pointer.
+    // Accept only one root at allocation start and a complete contiguous traversal.
+    if (strict && (mem.load16(player + offset + 0x10) != 1 || !count ||
+                   count > 1024 - first || !mem.contains(root, count * joint_bytes))) return false;
     std::vector<Node> pending{{root, -1, tree}};
     std::set<std::uint16_t> keys;
     while (!pending.empty()) {
         const auto node = pending.back();
         pending.pop_back();
         const auto p = node.address;
+        if (strict && (p < root || (p - root) % joint_bytes || (p - root) / joint_bytes >= count))
+            return false;
         if (p % 4 || p < mem.kPhysicalBase || p >= mem.kPhysicalBase + mem.size() ||
             !mem.contains(p, joint_bytes) || (p < player + 0x1120 && p + joint_bytes > player) ||
             nodes.size() >= 1024) return false;
@@ -45,7 +53,7 @@ bool read_tree(psp::Runtime& rt, std::uint32_t player, unsigned tree, unsigned o
         if (child) pending.push_back({child, static_cast<int>(nodes.size()), tree});
         nodes.push_back(node);
     }
-    return true;
+    return !strict || nodes.size() - first == count;
 }
 
 bool read_nodes(psp::Runtime& rt, std::uint32_t player, const HallEquipmentLayout& layout,
@@ -53,16 +61,29 @@ bool read_nodes(psp::Runtime& rt, std::uint32_t player, const HallEquipmentLayou
     auto& mem = rt.memory();
     if (player != mem.canonical(player) || !mem.contains(player, 0x1120)) return false;
     std::set<std::uint32_t> starts;
-    if (!read_tree(rt, player, 0, 0x190, starts, nodes)) return false;
+    const bool strict = layout != HallEquipmentLayout{};
+    if (strict && hall_fuc_equipment_layout() != layout) return false;
+    if (!read_tree(rt, player, 0, 0x190, strict, starts, nodes)) return false;
     for (unsigned i = 0; i < layout.size(); ++i) {
         const unsigned offset = layout[i];
         if (!offset) continue;
-        const unsigned base = i == 5 ? 0xf80 : 0x8d0 + 0x140*i;
-        if (offset % 4 || offset < base || offset >= base + 0x140 ||
-            !read_tree(rt, player, i + 1, offset, starts, nodes)) return false;
+        if (!read_tree(rt, player, i + 1, offset, true, starts, nodes)) return false;
     }
     return true;
 }
+}
+
+std::optional<HallEquipmentLayout> hall_fuc_equipment_layout() noexcept {
+#if MHF_MHFU_FUC
+    if (region::mh_hall_bind_body && region::mh_hall_bind_weapon &&
+        region::mh_hall_clear_body && region::mh_hall_clear_weapon) {
+        HallEquipmentLayout result{};
+        for (unsigned i = 0; i < 5; ++i) result[i] = 0x8d0 + 0x140*i + 0x110;
+        result[5] = 0xf80 + 0x110;
+        return result;
+    }
+#endif
+    return std::nullopt;
 }
 
 std::optional<HallHierarchyPose> hall_capture_hierarchy(psp::Runtime& rt, unsigned slot,
