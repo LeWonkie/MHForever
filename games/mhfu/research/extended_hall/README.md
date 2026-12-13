@@ -1,7 +1,7 @@
 # Extended hall lab — Freedom Unite EU (ULES01213 v1.01)
 
-Offline experiment based on Mango77x/MHForever d07ed857. No guest hooks, game target linkage,
-save access, networking or live fifth hunter. The original four-player quest path stays untouched.
+Offline experiment based on Mango77x/MHForever d07ed857. No guest hooks, save access, experiment networking or live fifth hunter.
+A separately compiled, read-only host observer is available below. The original four-player quest path stays untouched.
 The separate research/extended-hall-phase1b work on FUC equipment is not part of this branch.
 
 ## Build and run
@@ -13,7 +13,7 @@ From the repository root, with C++20 and CMake (Node 18+ for the diagnostic test
     ctest --test-dir build/hall-lab -C Release --output-on-failure
 
 Alternatively, configure the parent build with -DMHF_MHFU_HALL_LAB=ON (default OFF)
-and build target mhfu_hall_lab. This enables only a developer executable.
+and build targets mhfu_hall_lab and mhfu_hall_probe. This enables only a developer executable.
 The standalone path compiles the repository's actual adhocctl.cpp with a scripted link.
 The simulation repeats the full event stream from each observer's viewpoint, serially, at
 4/5/8/16/20 members. It supplies explicit admissions separately from simulated link events.
@@ -94,3 +94,40 @@ Compare network lengths and slot masks before and after the fourth join. Determi
 owns slots 4/5, resource pools, queue bounds and collision registrations before attempting
 a fifth render. No EU native spawn, disconnect cleanup, pose decoder, quest packing or
 allocation size has been confirmed here. FUC addresses must not be transplanted.
+
+## EU slot observer
+
+In an existing EU game build, configure -DMHF_MHFU_SLOT_TRACE=ON and rebuild mhfu.
+Only for that process set MHF_TRACE_EU_SLOTS=1 and launch with the regular EU ISO and
+executable. Both gates default off. The host checks the ISO product code and generated
+symbols and excludes the FUC build. Use a matching executable and region map. The trace
+does not authenticate the ELF. Do not mix regions.
+
+Filter stderr on [eu-slots]. The poll runs on the emulation thread at most once per
+16 ms of guest time. No guest writes, memory files, names or addresses are emitted.
+The overlay label alone cannot distinguish the village from a multiplayer hall.
+Note the guest timestamps of each controlled join/leave and quest transition separately.
+A baseline records initial occupancy after a gap, area change or pointer-table change.
+Each hex mask uses bit 0 for slot 0 through bit 5 for slot 5. For example, 0f to 07
+with cleared=08 means slot 3 emptied. A change to 1f does not imply five hunters.
+Aliases mark both ends. Reused pointer values and changes between polls can be missed.
+Recording a new sample may alter timing. Do not enable the observer for normal play.
+
+The overlay auditor additionally recognises adjacent LUI/LW manager loads, then follows
+up to 20 instructions for direct LW/SW fields or SLL by two plus ADDU and offset 12.
+It stops at unknown operations and branches and forgets overwritten registers. A zero
+store is a candidate clear. indexAtShift names the source register at the shift, not
+a recovered player ID. Inspect delay slots, dispatch and actual caller ownership separately.
+
+## Fifth-member display test
+
+Run mhfu_hall_probe --svg with stdout redirected to a local SVG (diagnostics use stderr).
+This is an isolated projection test. Four synthetic reference members and one extra
+member use the same host pose stream. A changed sequence moves the fifth rig and updates
+its yaw and test stance. No game models or textures are copied. The fifth rig is
+non-colliding by construction. The test uses a synthetic DrawInfo and metre coordinates.
+Real integration needs a verified hall-only predicate, native membership mapping,
+coordinate scale and calibrated camera reference because MHFU can bake the camera
+into each world matrix. Never reuse an arbitrary model draw for this transform.
+The rig is not submitted to the PSP renderer. Depth occlusion, animation playback,
+equipment geometry, real packet delivery and a timeout for silent members remain open.

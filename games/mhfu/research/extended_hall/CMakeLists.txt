@@ -13,3 +13,8 @@ find_program(hall_node node)
 if(hall_node)
     add_test(NAME mhfu_hall_audit COMMAND "${hall_node}" --test "${CMAKE_CURRENT_SOURCE_DIR}/audit.test.mjs")
 endif()
+
+add_executable(mhfu_hall_probe test_probe.cpp)
+target_include_directories(mhfu_hall_probe PRIVATE "${adhoc_src}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../platforms/psp/gpu")
+target_compile_features(mhfu_hall_probe PRIVATE cxx_std_20)
+add_test(NAME mhfu_hall_probe COMMAND mhfu_hall_probe)
