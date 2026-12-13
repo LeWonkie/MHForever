@@ -13,11 +13,11 @@ function image(elf) {
     const u32 = i => elf.readUInt32LE(i);
     for (let i = 0; i < elf.readUInt16LE(48); ++i) {
         const p = u32(32) + i*elf.readUInt16LE(46);
-        if (u32(p+4) === 1 && (u32(p+8) & 4))
-            sections.push({base:u32(p+12), offset:u32(p+16), size:u32(p+20)});
+        if (u32(p+4) === 1 && (u32(p+8) & 2))
+            sections.push({base:u32(p+12), offset:u32(p+16), size:u32(p+20), code:u32(p+8)&4});
     }
-    return pc => {
-        const s = sections.find(x => x.base <= pc && pc+4 <= x.base+x.size);
+    return (pc, code = true) => {
+        const s = sections.find(x => (!code || x.code) && x.base <= pc && pc+4 <= x.base+x.size);
         assert(s && !(pc & 3));
         return u32(s.offset + pc - s.base);
     };
@@ -52,6 +52,11 @@ function run(fetch, start, end, regs, data, writable = 0, backEdge = null) {
         }
         if (!op && fn === 0) regs[rd] = b << ((w >>> 6) & 31);
         else if (!op && fn === 4) regs[rd] = b << (a & 31);
+        else if (w === 0x03e00008) {
+            assert.equal(pending, undefined);
+            assert.equal(regs[31], end);
+            delay = end;
+        }
         else if (!op && fn === 33) regs[rd] = a+b;
         else if (!op && fn === 35) regs[rd] = a-b;
         else if (!op && fn === 36) regs[rd] = a&b;
@@ -72,7 +77,9 @@ function run(fetch, start, end, regs, data, writable = 0, backEdge = null) {
         else if (op === 10) regs[rt] = Number(a < imm);
         else if (op === 11) regs[rt] = Number((a >>> 0) < (imm >>> 0));
         else if (op === 12) regs[rt] = a & (w & 65535);
+        else if (op === 13) regs[rt] = a | (w & 65535);
         else if (op === 14) regs[rt] = a ^ (w & 65535);
+        else if (op === 15) regs[rt] = w << 16;
         else if (op === 35 || op === 49) {
             assert.equal((a+imm) & 3, 0);
             regs[op === 49 ? 32+rt : rt] = data.readInt32LE(a+imm);
@@ -192,7 +199,45 @@ export function replay(elf, lobby) {
         }
     }
     const pipeline = admission(fetch, overlayWord, limit);
-    return {managerMasks:64, lookups:640, insertionMasks:8, lobbyCalls:9, inlineOverlap:overlap, routing, pipeline};
+    const graphics = graphicsLayout(fetch,overlayWord);
+    return {managerMasks:64, lookups:640, insertionMasks:8, lobbyCalls:9, inlineOverlap:overlap, routing, pipeline, graphics};
+}
+
+// EU getPlayerFixVram, including the addition in the JR delay slot.
+// Only two read sources are allowed. No guest pointers are dereferenced.
+function graphicsLayout(fetch,overlay) {
+    const args = new Int32Array(32);
+    run(overlay,0x09a6c7b4,0x09a6c7c0,args,Buffer.alloc(0));
+    assert.equal(overlay(0x09a6c7c0),0x0c000000 | (0x08866aac >>> 2));
+    run(overlay,0x09a6c7c4,0x09a6c7c8,args,Buffer.alloc(0));
+    assert.equal(args[5],0xa6000);
+    assert.equal(args[6],0x6a000);
+    assert.equal(fetch(0x08867f08)&65535,6);
+    assert.equal(fetch(0x08868308),0x24060006);
+    const stride = args[6]/4;
+    const base = 0x040e4000; // illustrative capture, not a fixed allocation
+    const offsets = [0,0x5800,0x6800,0x9000,0xe800,0x12800,0x17000];
+    const memory = {readInt32LE(address) {
+        if (address === 0x8023c) return base;
+        assert(address >= 0x089a6060 && address < 0x089a6060+4*offsets.length);
+        return fetch(address,false);
+    }};
+    let inside = 0, outside = 0;
+    for (let slot = 0; slot < 6; ++slot) {
+        for (const [part,offset] of offsets.entries()) {
+            const regs = new Int32Array(32);
+            regs[5] = slot;
+            regs[6] = part;
+            regs[31] = 0x08866bd4;
+            run(fetch,0x08866b8c,regs[31],regs,memory);
+            assert.equal(regs[2],base+stride*slot+offset);
+            if (regs[2] < base+args[6]) ++inside;
+            else ++outside;
+        }
+    }
+    assert.equal(inside,28);
+    assert.equal(outside,14);
+    return {stride,inside,outside};
 }
 
 // Exercise the EU reconciliation body on detached descriptors. The four SLTIs

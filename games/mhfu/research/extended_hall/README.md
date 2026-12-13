@@ -223,3 +223,45 @@ independently of occupied and loading. Compare those masks during a controlled
 join, equipment change, departure and quest transition. A flag can precede
 allocation. Check indices 4 and 5 for other uses before attempting any spawn.
 Only the lobby meaning was investigated. Quest samples are raw observations.
+
+## Graphics isolation for additional hunters
+
+Based on [Skadi92's EU findings](https://github.com/LeWonkie/mhfu-remake-tools/blob/9b30cc9588cbd5cf8c8b26024d5f56d3c943c06b/work/extended-gathering-hall/HALL_BOX_FINDINGS.md)
+and the accompanying function map. The reported equipment patch stages in
+model group 4. Group 5 has no confirmed ownership. Keep both out of the host
+pool. The detached index used by admission replay is never a native graphics ID.
+
+| EU site | Confidence | Observation |
+|---|---|---|
+| Lobby 0x09A6C7B4..0x09A6C7C4 | Replayed arguments | Calls 0x08866AAC with resource size 0xA6000 and VRAM size 0x6A000. Allocation itself is skipped. |
+| 0x08866AAC | Static high | ObjManager +0x80234 stores VRAM size and +0x8023C stores the base. |
+| 0x08866B8C | Replayed | For index i and part p returns base + i * 0x1A800 + offset[p]. Seven offsets read from the local ELF at 0x089A6060. The return delay slot adds the part offset. |
+| 0x08867F08, 0x08868000, 0x08868304 | Static high | Binding loop uses six parts, another caller passes part 6. Eight table entries per group do not establish an eighth VRAM part. |
+| 0x08866864, 0x088673CC, 0x08867F34 | Static high for offsets, medium for semantics | 48 entries. Reference words at ObjManager +0x80258, state bytes at +0x803D8. State 3 takes a success path. |
+
+The EU replay checks 42 start addresses. All 28 starts in groups 0 through 3
+are inside the reservation. The other 14 start at or beyond its end. No writes
+are attempted. These checks do not establish actual part lengths.
+
+With the existing two EU trace gates enabled, filter stderr on [eu-models]
+alongside [eu-slots]. The lobby overlay can also cover the village. Each g0
+through g5 prints four hexadecimal part masks in order, separated by slashes.
+They represent nonzero reference words, states 1 or 2, state 3 and other
+nonzero states. Bit 0 denotes the first entry within that group. The reserved
+field is the size in hex bytes. An unavailable object is reported explicitly.
+Keep an idle baseline and compare joins, equipment changes and departures.
+A reference can outlive a hunter. Zero masks do not establish safe ownership.
+
+ModelPool is an offline CPU allocation experiment. Call sync before every pass
+with a confirmed hall and four validated native members. Stage seven bounded
+local spans by room, full member identity and equipment revision. Movement
+retains a block. Revision changes discard it until a new complete set arrives.
+Loss of hall confirmation releases all blocks. The tests use synthetic bytes,
+check every part boundary and visit projected rigs at 4/5/8/16/20 members.
+At 20 members the 16 extra payloads use 1,736,704 bytes excluding metadata
+and temporary replacement storage. No guest slot, save or VRAM is modified.
+
+No model loader, PSP display list execution, MHFX codec or live renderer is
+connected to the pool. Do not feed peer-supplied graphics commands to it.
+Real integration needs local asset resolution, relocatable draw data, a
+verified hall predicate and camera, and expiry of stale pose samples.

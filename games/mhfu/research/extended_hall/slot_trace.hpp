@@ -9,10 +9,39 @@
 #include <utility>
 
 namespace hall_lab {
+struct Models {
+    std::uint32_t object{}, reserved{};
+    std::array<std::uint8_t,6> referenced{}, ready{}, pending{}, other{};
+    bool operator==(const Models &) const = default;
+};
+
+// ULES01213 v1.01 only. Do not follow any model or VRAM pointer.
+template<class Memory>
+std::optional<Models> read_models(const Memory &mem) {
+    constexpr std::uint32_t global = 0x08a62c5c, extent = 0x803d8 + 48;
+    if (!mem.contains(global,4)) return {};
+    Models m;
+    m.object = mem.load32(global);
+    if (m.object < 0x08800000u || m.object > 0x0a000000u - extent ||
+        (m.object & 3u) || !mem.contains(m.object,extent)) return {};
+    m.reserved = mem.load32(m.object+0x80234);
+    for (unsigned i = 0; i < 48; ++i) {
+        const auto group = i/8;
+        const auto bit = static_cast<std::uint8_t>(1u << (i%8));
+        if (mem.load32(m.object+0x80258+4*i)) m.referenced[group] |= bit;
+        const auto state = mem.load8(m.object+0x803d8+i);
+        if (state == 3) m.ready[group] |= bit;
+        else if (state == 1 || state == 2) m.pending[group] |= bit;
+        else if (state) m.other[group] |= bit;
+    }
+    return m;
+}
+
 struct Slots {
     std::uint32_t sys{}, manager{}, local{};
     unsigned loading{}, id_mismatch{}, unreadable{}, presence{};
     std::array<std::uint32_t, 6> pointers{};
+    std::optional<Models> models;
 };
 
 template<class Memory>
@@ -65,7 +94,8 @@ public:
         c.baseline = !last_ || area != area_ || next.manager != last_->manager || next.sys != last_->sys;
         if (!c.baseline && last_->pointers == next.pointers && last_->local == next.local &&
             last_->loading == next.loading && last_->id_mismatch == next.id_mismatch &&
-            last_->unreadable == next.unreadable && last_->presence == next.presence) return {};
+            last_->unreadable == next.unreadable && last_->presence == next.presence &&
+            last_->models == next.models) return {};
         for (unsigned i = 0; i < next.pointers.size(); ++i) {
             const unsigned bit = 1u << i;
             const auto p = next.pointers[i];
@@ -99,7 +129,8 @@ void attach_trace(std::function<void()> &poll, Runtime &runtime, std::uint32_t s
         const std::string_view name = program && program->name ? program->name : "";
         const Area area = name.ends_with("_ovl_lobby_task") ? Area::Lobby :
                           name.ends_with("_ovl_game_task") ? Area::Quest : Area::Outside;
-        const auto slots = area == Area::Outside ? std::nullopt : read_slots(runtime.memory(), sys, manager);
+        auto slots = area == Area::Outside ? std::nullopt : read_slots(runtime.memory(), sys, manager);
+        if (slots && area == Area::Lobby) slots->models = read_models(runtime.memory());
         const auto stamp = static_cast<unsigned long long>(now);
         if (!slots) {
             if (observer.reset()) std::fprintf(stderr, "[eu-slots] us=%llu reset\n", stamp);
@@ -112,6 +143,18 @@ void attach_trace(std::function<void()> &poll, Runtime &runtime, std::uint32_t s
                          unsigned(c->baseline), unsigned(slots->local), c->occupied,
                          c->appeared, c->cleared, c->replaced, c->aliases,
                          slots->loading, slots->id_mismatch, slots->unreadable, slots->presence);
+            if (area == Area::Lobby) {
+                if (!slots->models) {
+                    std::fprintf(stderr,"[eu-models] us=%llu unavailable\n",stamp);
+                    return;
+                }
+                const auto &m = *slots->models;
+                std::fprintf(stderr,"[eu-models] us=%llu reserved=%x",stamp,unsigned(m.reserved));
+                for (unsigned i = 0; i < 6; ++i)
+                    std::fprintf(stderr," g%u=%02x/%02x/%02x/%02x",i,unsigned(m.referenced[i]),
+                                 unsigned(m.pending[i]),unsigned(m.ready[i]),unsigned(m.other[i]));
+                std::fputc('\n',stderr);
+            }
         }
     };
 }
