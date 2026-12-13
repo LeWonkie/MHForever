@@ -19,6 +19,9 @@
 // The executable supplies the initial data sections. The launcher's installer prepares it from the player's own disc image
 // (launcher/native/install/); developer builds can also point --exe at a file that matches region.toml's dev_executable.
 
+#if defined(MHF_MHFU_SLOT_TRACE)
+#include "../research/extended_hall/slot_trace.hpp"
+#endif
 #include "gathering.hpp"
 #include "gathering_game_art.hpp"
 #include "data_bin.hpp"
@@ -1400,6 +1403,15 @@ int main(int argc, char **argv) {
                 mhf::psp::dump_display(*rt, dump_folder / name);
             };
         }
+#if defined(MHF_MHFU_SLOT_TRACE)
+        const char *trace_slots = std::getenv("MHF_TRACE_EU_SLOTS");
+        if (trace_slots && std::string_view(trace_slots) == "1" && !kFucomplete &&
+            region::mh_game_sys && region::mh_player_manager && region::mh_wiki_lobby_overlay_address &&
+            disc_product_code(options.disc_image) == "ULES01213") {
+            hall_lab::attach_trace(extra, runtime, *region::mh_game_sys, *region::mh_player_manager,
+                                   *region::mh_wiki_lobby_overlay_address);
+        }
+#endif
         // In a window the in-game menu can turn true weapon values on later, so they are looked after on every poll.
         if (true_weapon_values || (window && kTrueWeaponValuesMapped && !kFucomplete)) {
             // Headless runs then always have a host poll, so the kernel no longer reports a deadlock (kernel.cpp).

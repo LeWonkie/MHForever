@@ -14,6 +14,42 @@ const rs = w => (w >>> 21) & 31;
 const rt = w => (w >>> 16) & 31;
 const imm = w => (w << 16) >> 16;
 
+// Follow a verified LUI/LW pair through a short straight-line window. Stop on
+// unmodelled instructions (including calls and branches), or kill overwritten values.
+function slotUses(word, begin, end, manager) {
+    const values = new Map([[manager, {kind: 'manager'}]]);
+    const hits = [];
+    for (let k = begin; k < Math.min(end, begin + 20); ++k) {
+        const w = word(k), rd = (w >>> 11) & 31;
+        const a = values.get(rs(w)), b = values.get(rt(w));
+        let dest, value;
+        if (op(w) === 35 || op(w) === 43) {
+            const off = imm(w);
+            if (a?.kind === 'manager' && off >= 12 && off <= 32 && off % 4 === 0) {
+                hits.push({pc: hex(base + 4*k), operation: op(w) === 35 ? 'read' :
+                    rt(w) === 0 ? 'clear' : 'write', slot: (off - 12) / 4});
+            } else if (a?.kind === 'indexed' && off === 12) {
+                hits.push({pc: hex(base + 4*k), operation: op(w) === 35 ? 'read' :
+                    rt(w) === 0 ? 'clear' : 'write', indexAtShift: a.index});
+            }
+            if (op(w) === 43) continue;
+            dest = rt(w);
+        } else if (op(w) === 0 && (w & 63) === 0 && !rs(w)) {
+            dest = rd;
+            if (((w >>> 6) & 31) === 2 && rt(w)) value = {kind: 'scaled', index: rt(w)};
+        } else if (op(w) === 0 && (w & 63) === 33) {
+            dest = rd;
+            if (!rs(w) || !rt(w)) value = a ?? b;
+            else if (a?.kind === 'manager' && b?.kind === 'scaled') value = {kind: 'indexed', index: b.index};
+            else if (b?.kind === 'manager' && a?.kind === 'scaled') value = {kind: 'indexed', index: a.index};
+        } else if ([9, 15, 32, 33, 36, 37].includes(op(w))) dest = rt(w);
+        else break;
+        if (dest && value) values.set(dest, value);
+        else values.delete(dest);
+    }
+    return hits;
+}
+
 // Candidate sites only. No raw instruction words or guest data in the output.
 export function scan(code) {
     if (code.length % 4) throw Error('unaligned text');
@@ -27,6 +63,10 @@ export function scan(code) {
                 const use = word(j);
                 if (rs(use) !== rt(w) || ![35, 9].includes(op(use))) continue;
                 const target = globals.get(((w & 65535) * 65536 + imm(use)) >>> 0);
+                if (target === 'PlayerManager' && j === i + 1 && op(use) === 35 && rt(use)) {
+                    const uses = slotUses(word, j + 1, code.length / 4, rt(use));
+                    if (uses.length) sites.push({managerLoad: hex(base + j * 4), uses});
+                }
                 if (target) sites.push({pc: hex(base + j * 4), high: hex(pc), target,
                     access: op(use) === 35 ? 'load' : 'address'});
             }

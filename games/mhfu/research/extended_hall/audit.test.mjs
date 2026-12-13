@@ -56,3 +56,14 @@ test('six EU pointer slots, identity changes and invalid reads', () => {
     }
     assert.throws(() => observe(ram.subarray(4)), /Expected/);
 });
+
+test('direct and indexed manager fields with kills and control-flow barriers', () => {
+    const prefix = [0x3c0809a5, 0x8d09f0c4]; // t1 = PlayerManager*
+    const uses = (...body) => scan(words(...prefix, ...body)).find(s => s.uses)?.uses ?? [];
+    const direct = uses(0x8d2a001c, 0xad200020, 0xad2a000c, 0xad2a0024);
+    assert.deepEqual(direct.map(s => [s.operation, s.slot]), [['read', 4], ['clear', 5], ['write', 0]]);
+    // t2 = a0 << 2, t3 = t1 + t2, store t4 to 12(t3)
+    assert.equal(uses(0x00045080, 0x012a5821, 0xad6c000c)[0].indexAtShift, 4);
+    for (const barrier of [0x0e200001, 0x25290004, 0x8d290000, 0x10000003])
+        assert.deepEqual(uses(barrier, 0xad200020), []);
+});
