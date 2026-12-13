@@ -24,11 +24,20 @@ function image(elf) {
 }
 
 // Minimal Allegrex subset for these blocks, including likely-branch annulment.
-// All data addresses index a short synthetic buffer. The only possible stores
-// are to the synthetic descriptor array. Fail on any unmodelled operation.
+// Only the synthetic descriptor or job prefix can be written.
 function run(fetch, start, end, regs, data, writable = 0, backEdge = null) {
     let pc = start, delay;
-    for (let steps = 0; steps < 256; ++steps) {
+    for (let steps = 0; steps < 16384; ++steps) {
+        // Model the eight-byte clear after the JAL delay slot.
+        if (pc === 0x0880c464 && start === 0x088994c8) {
+            assert.equal(regs[5], 0);
+            assert.equal(regs[6], 8);
+            assert(regs[4] >= 8 && regs[4]+8 <= writable);
+            data.fill(0, regs[4], regs[4]+8);
+            regs[2] = regs[4];
+            pc = regs[31];
+            continue;
+        }
         if (delay === undefined && (pc === end || pc === backEdge)) return pc;
         assert(pc >= start && pc < end);
         const w = fetch(pc), op = w >>> 26, fn = w & 63;
@@ -44,22 +53,39 @@ function run(fetch, start, end, regs, data, writable = 0, backEdge = null) {
         if (!op && fn === 0) regs[rd] = b << ((w >>> 6) & 31);
         else if (!op && fn === 4) regs[rd] = b << (a & 31);
         else if (!op && fn === 33) regs[rd] = a+b;
+        else if (!op && fn === 35) regs[rd] = a-b;
+        else if (!op && fn === 36) regs[rd] = a&b;
         else if (!op && fn === 37) regs[rd] = a|b;
+        else if (!op && fn === 42) regs[rd] = Number(a < b);
+        else if (w === 0x7c0b4c20) regs[9] = (regs[11] << 24) >> 24; // SEB
         else if (op === 1 && rt === 2) branch(a < 0, true);
-        else if (op === 4) branch(a === b);
+        else if (op === 3 && (w & 0x03ffffff)*4 === 0x0880c464) {
+            assert.equal(pending, undefined);
+            regs[31] = pc+8;
+            delay = 0x0880c464;
+        }
+        else if (op === 4 || op === 20) branch(a === b, op === 20);
         else if (op === 5 || op === 21) branch(a !== b, op === 21);
+        else if (op === 6) branch(a <= 0);
         else if (op === 7) branch(a > 0);
         else if (op === 9) regs[rt] = a+imm;
         else if (op === 10) regs[rt] = Number(a < imm);
+        else if (op === 11) regs[rt] = Number((a >>> 0) < (imm >>> 0));
         else if (op === 12) regs[rt] = a & (w & 65535);
-        else if (op === 35) {
+        else if (op === 14) regs[rt] = a ^ (w & 65535);
+        else if (op === 35 || op === 49) {
             assert.equal((a+imm) & 3, 0);
-            regs[rt] = data.readInt32LE(a+imm);
+            regs[op === 49 ? 32+rt : rt] = data.readInt32LE(a+imm);
+        } else if (op === 33) {
+            assert.equal((a+imm) & 1, 0);
+            regs[rt] = data.readInt16LE(a+imm);
         } else if (op === 32) regs[rt] = data.readInt8(a+imm);
         else if (op === 36) regs[rt] = data.readUInt8(a+imm);
-        else if (op === 40) {
-            assert(a+imm >= 0 && a+imm < writable);
-            data.writeUInt8(b & 255, a+imm);
+        else if ([40,41,43,57].includes(op)) {
+            const size = op === 40 ? 1 : op === 41 ? 2 : 4;
+            assert(a+imm >= 0 && a+imm+size <= writable && (a+imm)%size === 0);
+            if (size === 4) data.writeInt32LE(op === 57 ? regs[32+rt] : b, a+imm);
+            else data.writeUIntLE(b & (size === 1 ? 255 : 65535), a+imm, size);
         } else throw Error('Unsupported operation at ' + pc.toString(16));
         regs[0] = 0;
         pc = pending ?? pc+4;
@@ -165,7 +191,121 @@ export function replay(elf, lobby) {
             routing.push({descriptors, consumers, fifthRouted});
         }
     }
-    return {managerMasks:64, lookups:640, insertionMasks:8, lobbyCalls:9, inlineOverlap:overlap, routing};
+    const pipeline = admission(fetch, overlayWord, limit);
+    return {managerMasks:64, lookups:640, insertionMasks:8, lobbyCalls:9, inlineOverlap:overlap, routing, pipeline};
+}
+
+// Exercise the EU reconciliation body on detached descriptors. The four SLTIs
+// control pruning, duplicate search, insertion and clearing on a mode change.
+function admission(fetch, overlay, limit) {
+    const sys = 128, records = sys+1404, count = sys+3811, mode = sys+4821;
+    const data = Buffer.alloc(mode+1);
+    const record = i => records+200*i;
+    const identity = i => Buffer.from([2,0,0,0,0,0x80+i,0xaa,0xbb]);
+    function populate(ids) {
+        data[count] = ids.length;
+        ids.forEach((id,i) => {
+            const p = record(i);
+            identity(id).copy(data,p);
+            for (let j = 0; j < 121; ++j) data[p+32+j] = (id*71+j)&255;
+            data[p+191] = 2;
+        });
+    }
+    const bounds = [0x08899610,0x08899758,0x08899800,0x08899844];
+    function reconcile(capacity, expected, bits) {
+        const reader = bounds.reduce((fn,pc) => limit(fn,pc,capacity),fetch);
+        const regs = new Int32Array(32);
+        regs[4] = sys;
+        const before = Buffer.from(data);
+        run(reader,0x088994c8,0x08899854,regs,data,8*capacity);
+        assert.equal(regs[2],bits);
+        assert.equal(expected.length,capacity);
+        expected.forEach((id,i) => (id ? identity(id) : Buffer.alloc(8)).copy(before,8*i));
+        assert.deepEqual(data,before);
+        return regs[2];
+    }
+    let queueCases = 0;
+    for (const capacity of [4,5]) {
+        data.fill(0);
+        data.fill(0xcc,8*capacity,sys);
+        identity(1).copy(data);
+        data[mode] = 2;
+        populate([2,3,4,5]);
+        const full = capacity === 5 ? [1,2,3,4,5] : [1,2,3,4];
+        const mask = reconcile(capacity,full,capacity === 5 ? 30 : 14);
+        if (capacity === 5) {
+            // Enter with the caller's slot, mask and descriptor cursor. Supply
+            // the synthetic peer object instead of loading the global pointer.
+            const regs = new Int32Array(32);
+            regs[16] = mask;
+            regs[17] = 32-80;
+            regs[18] = 4;
+            run(overlay,0x09a6e010,0x09a6e070,regs,data);
+            regs[7] = sys;
+            run(overlay,0x09a6e078,0x09a6e130,regs,data);
+            assert.equal(regs[6],record(3)+32);
+            // Relocate the payload behind eight synthetic jobs and a guard.
+            const payload = data.subarray(regs[6],regs[6]+121);
+            for (let busy = 0; busy <= 8; ++busy) {
+                const jobs = Buffer.alloc(1100+121,0xcc);
+                payload.copy(jobs,1100);
+                for (let i = 0; i < 8; ++i) jobs.writeUInt32LE(i < busy ? 2 : 0,132*i);
+                const expected = Buffer.from(jobs);
+                if (busy < 8) {
+                    const p = 132*busy;
+                    expected.writeUInt32LE(1,p);
+                    expected.writeUInt32LE(regs[18],p+4);
+                    payload.copy(expected,p+8,0,25);
+                    payload.copy(expected,p+36,28);
+                }
+                const args = new Int32Array(64);
+                args[5] = regs[18];
+                args[6] = 1100;
+                run(overlay,0x09a7c9b8,0x09a7cb30,args,jobs,132*8);
+                assert.deepEqual(jobs,expected);
+                if (busy === 0) stage(overlay,jobs.subarray(0,132),payload);
+                ++queueCases;
+            }
+        }
+        populate([5,4,3,2]);
+        reconcile(capacity,full,0);
+        populate([5,4,2]);
+        reconcile(capacity,capacity === 5 ? [1,2,0,4,5] : [1,2,5,4],capacity === 5 ? 0 : 4);
+        // With a hole before slot 4, a four-entry duplicate scan reinserts
+        // the existing fifth identity into the hole on the next poll.
+        reconcile(capacity,capacity === 5 ? [1,2,0,4,5] : [1,2,5,4],0);
+        populate([6,5,4,2]);
+        reconcile(capacity,capacity === 5 ? [1,2,6,4,5] : [1,2,5,4],capacity === 5 ? 4 : 0);
+        data[mode] = 0;
+        reconcile(capacity,[1,...Array(capacity-1).fill(0)],0);
+    }
+    return {queueCases, reconciliations:12, stagedSlot:4};
+}
+
+// Isolate the first dispatch copy, skipping lookup/removal and stopping
+// before the state increment. Substitute a synthetic GameSys base of zero.
+function stage(overlay,job,payload) {
+    const regs = new Int32Array(64);
+    const data = Buffer.alloc(1024,0xcd);
+    regs[16] = 880;
+    job.copy(data,regs[16]);
+    const expected = Buffer.from(data);
+    assert.equal(data.readUInt32LE(884),4);
+    expected[608] = 1;
+    payload.copy(expected,624,0,25);
+    payload.copy(expected,652,28);
+    run(overlay,0x09a7d614,0x09a7d618,regs,data);
+    run(overlay,0x09a7d620,0x09a7d644,regs,data,840);
+    regs[2] = 0;
+    run(overlay,0x09a7d64c,0x09a7d78c,regs,data,840);
+    assert.deepEqual(data,expected);
+    // Independent lobby reset path clears the same byte for indices 1..5.
+    for (const [i,pc] of [0x09a6c978,0x09a6c988,0x09a6c998,0x09a6c9a4,0x09a6c9ac].entries()) {
+        const w = overlay(pc);
+        assert.equal(w >>> 26,40);
+        assert.equal((w >>> 16)&31,0);
+        assert.equal(w & 65535,48+140*(i+1));
+    }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

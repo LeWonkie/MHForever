@@ -182,7 +182,7 @@ of a free slot, a network peer, or a stable render boundary.
 | lobby 0x09A7D598 | Static, high | Reads slot at job +4. Can remove an existing entity. Sets the GameSys presence byte at 0x09A7D63C and calls the resource stages then creation |
 | lobby 0x09A7D858 | Static, high | Release and remove. Checks pending type-1 work before clearing presence at 0x09A7D8E8 |
 
-The replay runs only the indicated leaf bodies, insertion block and loop tail on
+The initial checks run the indicated leaf bodies, insertion block and loop tail on
 synthetic data. It checks all 64 pointer masks, 640 lookups, eight descriptor
 occupancies and nine direct call edges. No native allocation or networking occurs.
 The counterfactual run varies two SLTI bounds in the interpreter only. When both
@@ -194,3 +194,32 @@ caller. Index 4 spans +0x70..+0x77. Its sixth identity byte aliases +0x75, read
 at 0x09A6E27C before a conditional branch. The test verifies this overlap. The
 meaning of that field is unresolved. Use separate host storage for extra identities
 and retain the four native descriptors until every consumer is understood.
+
+### Detached fifth descriptor to GameSys staging
+
+The same optional EU test now continues offline through the following blocks.
+All offsets are relative to synthetic objects. The interpreter changes no input
+files. The live game retains its original limits.
+
+| EU PC | Evidence | Behaviour |
+|---|---|---|
+| 0x088994C8..0x08899854 (exclusive end) | Replayed, modes 2 and 0 | Peer count at object +3811, records at +1404 with stride 200. Six identity bytes, two extra descriptor bytes, state at record +191. Only state 2 records tested. |
+| 0x08899610, 0x08899758, 0x08899800, 0x08899844 | Replayed | Independent bounds for pruning, duplicate detection, insertion and clearing. All four comparisons use five only for the detached experiment. |
+| lobby 0x09A6E010..0x09A6E130 | Selected blocks replayed | Nonempty new descriptor and bit 4 route to a six-byte lookup. Matching record +32 supplies the job input. No missing-record dispatch tested. |
+| lobby 0x09A7C9B8..0x09A7CB30 | Replayed | First vacant 132-byte job gets type 1, index 4 and payload offsets 0..24 and 28..120 at job +8 and +36. All eight jobs busy leaves the buffer unchanged. |
+| lobby 0x09A7D614..0x09A7D78C | Selected blocks replayed | Stage zero writes 1 at GameSys +0x30 + 140*i and copies those payload ranges to +0x40 + 140*i and +0x5C + 140*i. For i=4 these are +0x260, +0x270 and +0x28C. |
+| lobby 0x09A6C978..0x09A6C9AC | Static, high | Conditional reset stores zero at offsets 188, 328, 468, 608 and 748. The test checks the five store operands. |
+
+Twelve reconciliation cases cover admission, reorder, loss, repeated polling,
+replacement and reset at both capacities. With four entries the waiting peer
+takes a vacancy. With five it keeps index 4 even when an earlier slot opens.
+The eight-byte clear is modelled. Global pointer loads and call boundaries are
+bridged with synthetic arguments. Queue tests use all nine occupied-prefix lengths.
+The dispatch copy skips removal and stops before advancing the job state.
+This does not establish peer cache capacity, resource ownership or renderability.
+
+The opt-in observer logs a presence mask for the six nonzero GameSys flag bytes
+independently of occupied and loading. Compare those masks during a controlled
+join, equipment change, departure and quest transition. A flag can precede
+allocation. Check indices 4 and 5 for other uses before attempting any spawn.
+Only the lobby meaning was investigated. Quest samples are raw observations.

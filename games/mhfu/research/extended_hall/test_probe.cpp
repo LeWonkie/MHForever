@@ -31,6 +31,7 @@ void trace_test() {
     data[sys] = 0x08801000;
     data[manager] = table - 12;
     data[0x08801028] = 0;
+    for (Word i = 0; i < 6; ++i) data[0x08801030 + 140*i] = 0;
     for (Word i = 0; i < 12; ++i) data[table + i*4] = 0;
     Observer observer;
     unsigned polls = 0;
@@ -65,6 +66,17 @@ void trace_test() {
     rt.program.name = "eu_ovl_lobby_task";
     CHECK(tick()->baseline);
     CHECK(polls == 13);
+    for (Word mask = 0; mask < 64; ++mask) {
+        for (Word i = 0; i < 6; ++i)
+            data[0x08801030 + 140*i] = (mask & (1u << i)) ? 1 : 0;
+        const auto change = tick();
+        CHECK(bool(change) == (mask != 0));
+        CHECK(read_slots(rt.mem, sys, manager)->presence == mask);
+        CHECK(!tick());
+    }
+    data[sys] = 0x09fffd14; // final byte just outside guest RAM
+    CHECK(!read_slots(rt.mem, sys, manager));
+    data[sys] = 0x08801000;
     data[table + 24 + 5*4] = 2;
     CHECK(tick() && read_slots(rt.mem, sys, manager)->loading == 32);
     data[table + 20] = 0x09fffffc;
