@@ -289,6 +289,39 @@ resolve indirect targets, infer a call stack, or export instruction encodings.
 | GE `Ge::draw_primitive` | Host source confirms that the primitive reads vertex type, vertex address and optional index address from GE state. It decodes indexed or sequential guest vertices and applies skinning when present, then world, view and projection transforms. The draw metadata includes the active level-zero texture address. The renderer takes texture format and other texture state from the GE. |
 | Ownership across GE execution | The guest emits lists and the GE may run or resume them later. A bind, queue entry, or backend `draw_started` call alone does not establish a visible draw or a retained resource. Correlate with execution of a primitive, then triangle emission and the framebuffer presented. Check frees, replacements, and GE consumption before borrowing any backing storage. |
 
+The JP `ULJM05500` decompilation adds a static cross-check. Its `loadFile`
+separates allocation, asynchronous I/O, and completion. A completed entry remembers
+the file ID. Player creation binds model and weapon separately and reads motion from a
+DataManager slot. Deletion clears both binds before removing the object. These source
+details guide tracing in EU. Skadi92's map did not identify an EU match for the loader.
+[JP ObjManager](https://github.com/tclamb/mhp2g-decomp/blob/05bb6de/src/eboot/obj_manager.cpp#L275),
+[JP PlayerManager](https://github.com/tclamb/mhp2g-decomp/blob/05bb6de/src/eboot/player_manager.cpp#L217).
+
+For a native baseline, follow these additional EU candidates from the matched sizes
+in [Skadi92's map](https://github.com/Skadi92/mhfu-remake-tools/blob/80155965af166569cc6b502395ad7b12c747744f/work/extended-gathering-hall/eu_function_map.tsv):
+`PlayerManager::draw` `0x088DB0A0`,
+`registerObjDraw` `0x08866708`,
+`DrawManager::addObj` `0x0884C9B8`,
+`DrawManager::draw` `0x0884BB58`,
+`ObjBase::draw` `0x088646B4`,
+and `pmo::drawWeight` / `drawWeightMesh` at `0x088646F0` / `0x0886477C`.
+In the JP reference, player objects are queued for a later virtual draw and the
+weighted draw receives the model hierarchy, TMH texture state and object transform.
+The draw group used there is a renderer queue, independent of the model storage groups.
+The JP `world_model` folds the camera transform into world, giving a concrete case
+where copying another hunter's GE world matrix would also copy its object transform.
+[JP draw manager](https://github.com/tclamb/mhp2g-decomp/blob/05bb6de/src/eboot/draw_manager.cpp#L352),
+[JP object draw](https://github.com/tclamb/mhp2g-decomp/blob/05bb6de/src/eboot/obj_base.cpp#L69).
+
+The JP model source also shows why the ownership trace matters. Its nonweighted PMO
+path calls per-strip GE sublists via pointers into separate mesh data. TMH bind writes
+texture and palette addresses into reusable GE fragments. A byte copy of one loaded
+block would only be reusable after all referenced ranges and their relocation or
+retention rules are accounted for. The weighted EU mesh path still needs its own
+capture. Locally reusing texture or geometry storage remains a hypothesis until that
+capture identifies allocation lifetimes and per-player mutable state.
+[JP model and texture bind](https://github.com/tclamb/mhp2g-decomp/blob/05bb6de/src/eboot/model_base.cpp#L175).
+
 For a native trace, use an isolated copy of the EU save for each instance, distinct
 `--adhoc-mac` values and `--adhoc-server 127.0.0.1` with a loopback Ad Hoc server.
 Join sequentially. Run the existing slot/model observer and capture only debugger
