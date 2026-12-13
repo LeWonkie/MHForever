@@ -85,8 +85,36 @@ test('resident accessor evidence needs bound, index, field and return', () => {
     assert.throws(() => resident(Buffer.alloc(256)), /Unknown/);
 });
 
-import {replay} from './replay.mjs';
+import {graphicsEdges, replay} from './replay.mjs';
 
 test('EU block replay refuses an unrecognised executable', () => {
     assert.throws(() => replay(Buffer.alloc(1024), Buffer.alloc(64)), /ULES01213/);
+});
+
+test('graphics scan separates direct, tail and register targets across windows', () => {
+    const start = 0x08866e10;
+    const jump = (op, target) => (op << 26) | ((target >>> 2) & 0x03ffffff);
+    const code = new Map([
+        [start, jump(3, 0x088673cc)],
+        [start + 4, jump(2, start + 12)], // local jump is omitted
+        [start + 8, jump(2, 0x08867ec8)],
+        [0x08867f30, (25 << 21) | (31 << 11) | 9],
+        [0x08867f34, jump(3, 0x08866708)],
+        [0x088ae324, (11 << 26) | 4],
+        [0x0889c9a4, (10 << 26) | 4],
+    ]);
+    const read = pc => code.get(pc) ?? 0;
+    const {windows, admission} = graphicsEdges(read);
+    assert.deepEqual(windows.map(w => w.edges.length), [2,0,1,1]);
+    assert.deepEqual(windows[0].edges, [
+        {site:'0x08866e10', delay:'0x08866e14', kind:'jal', target:'0x088673cc'},
+        {site:'0x08866e18', delay:'0x08866e1c', kind:'j', target:'0x08867ec8'},
+    ]);
+    assert.deepEqual(windows[2].edges, [
+        {site:'0x08867f30', delay:'0x08867f34', kind:'jalr', sourceRegister:25},
+    ]);
+    assert.deepEqual(admission.map(a => a.expectedCompareToFour), [true,true]);
+    code.set(0x088ae324, (10 << 26) | 4);
+    code.set(0x0889c9a4, (10 << 26) | 5);
+    assert.deepEqual(graphicsEdges(read).admission.map(a => a.expectedCompareToFour), [false,false]);
 });

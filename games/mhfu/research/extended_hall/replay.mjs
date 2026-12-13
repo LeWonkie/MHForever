@@ -353,5 +353,48 @@ function stage(overlay,job,payload) {
     }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-    console.log(replay(readFileSync(process.argv[2]), readFileSync(process.argv[3])));
+// These are bounded scan windows from the EU map. The loadFile window
+// uses the EU +8 hypothesis; this scan does not identify function boundaries.
+const graphicsWindows = [
+    ['acquirePlayerModel', 0x08866e10, 0x08866f6c],
+    ['loadFileCandidate', 0x088673cc, 0x088675bc],
+    ['bindPlayerModels', 0x08867ec8, 0x08867f34],
+    ['modelBindingCandidate', 0x08867f34, 0x08868234],
+];
+const hex = n => '0x' + n.toString(16).padStart(8, '0');
+
+export function graphicsEdges(fetch) {
+    const windows = graphicsWindows.map(([name, start, end]) => {
+        const edges = [];
+        for (let site = start; site < end; site += 4) {
+            const word = fetch(site);
+            const op = word >>> 26;
+            if (op === 2 || op === 3) {
+                const target = (((site + 4) & 0xf0000000) | ((word & 0x03ffffff) << 2)) >>> 0;
+                if (op === 3 || target < start || target >= end)
+                    edges.push({site: hex(site), delay: hex(site + 4), kind: op === 3 ? 'jal' : 'j', target: hex(target)});
+            } else if (op === 0 && (word & 63) === 9) {
+                edges.push({site: hex(site), delay: hex(site + 4), kind: 'jalr', sourceRegister: (word >>> 21) & 31});
+            }
+        }
+        return {name, start: hex(start), endExclusive: hex(end), edges};
+    });
+    const admission = [
+        ['entry', 0x088ae324, 11],
+        ['peerTable', 0x0889c9a4, 10],
+    ].map(([name, site, expectedOp]) => {
+        const word = fetch(site);
+        return {name, site: hex(site), expectedCompareToFour: word >>> 26 === expectedOp && (word & 65535) === 4};
+    });
+    return {evidence: 'static instruction encodings; reachability and effective targets unverified', windows, admission};
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    const args = process.argv.slice(2);
+    if (args.length !== 2)
+        throw Error('Usage: replay.mjs ELF LOBBY or replay.mjs --graphics ELF');
+    if (args[0] === '--graphics')
+        console.log(JSON.stringify(graphicsEdges(image(readFileSync(args[1]))), null, 2));
+    else
+        console.log(replay(readFileSync(args[0]), readFileSync(args[1])));
+}

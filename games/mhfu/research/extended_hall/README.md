@@ -265,3 +265,66 @@ No model loader, PSP display list execution, MHFX codec or live renderer is
 connected to the pool. Do not feed peer-supplied graphics commands to it.
 Real integration needs local asset resolution, relocatable draw data, a
 verified hall predicate and camera, and expiry of stale pose samples.
+
+
+### Trace from model acquisition to GE submission
+
+```sh
+node games/mhfu/research/extended_hall/replay.mjs --graphics /private/mhfu/executable.elf
+```
+
+This mode needs only the hash-checked EU ELF. It reports direct calls, jumps out of the
+scanned windows, indirect call sites with their source register, and the two native
+admission comparisons. The window ends are exclusive. Review the delay slot and actual
+execution before attributing a call to a hunter. In particular, the load-file window at
+`0x088673CC` assumes the local +8 mapping from the JP neighborhood. The scan does not
+resolve indirect targets, infer a call stack, or export instruction encodings.
+
+| Observation | Evidence and next check |
+|---|---|
+| `0x08866E10` | Skadi92's static EU map associates this with `acquirePlayerModel`. Capture the selected group and part, file identity, request outcome and completion. Match the destination to the ObjManager state transition. |
+| `0x088673CC` | Candidate file-loader location. The existing lab maps the reference words and the state bytes in this path. Record which allocation owns the loaded range, its extent, whether any secondary allocations occur, and when it stops being readable. |
+| `0x08867EC8` | Skadi92's static map associates this with `bindPlayerModels(Player*, group)`, and the existing replay checks the six-part loop operand. A bind is evidence of association. Follow its resulting per-part pointers to find what the Player uses. Weapon bind is separate at `0x08868234`. |
+| `0x08867F34` | Static model-binding candidate, with a state-3 success path in the existing analysis. Capture the caller, the pointer fields written, and compare them before and after the clear path at `0x08868498`. The specific mesh fields and their owners are still open. |
+| GE `Ge::draw_primitive` | Host source confirms that the primitive reads vertex type, vertex address and optional index address from GE state. It decodes indexed or sequential guest vertices and applies skinning when present, then world, view and projection transforms. The draw metadata includes the active level-zero texture address. The renderer takes texture format and other texture state from the GE. |
+| Ownership across GE execution | The guest emits lists and the GE may run or resume them later. A bind, queue entry, or backend `draw_started` call alone does not establish a visible draw or a retained resource. Correlate with execution of a primitive, then triangle emission and the framebuffer presented. Check frees, replacements, and GE consumption before borrowing any backing storage. |
+
+For a native trace, use an isolated copy of the EU save for each instance, distinct
+`--adhoc-mac` values and `--adhoc-server 127.0.0.1` with a loopback Ad Hoc server.
+Join sequentially. Run the existing slot/model observer and capture only debugger
+metadata outside the checkout. For each of the four native hunters, bracket a join,
+movement, an equipment swap if the corresponding build supports it, a disconnect and
+a hall exit. Use the same guest frame or list identifier across the following steps:
+
+1. Record acquisition and successful load, then the native Player index and six-part
+   binding. Capture pointer ranges and roles locally. Use `registerObjDraw` at
+   `0x08866708` as a candidate to examine if the link from Player to GE is unclear.
+   Its name comes from the static map.
+2. At the matching primitive, classify texture, vertex and index addresses by allocation,
+   and record vertex/index format, matrices, viewport and draw target. The level-zero
+   texture address alone is insufficient to reuse a draw. Check any palette, mip levels,
+   texture stride, bone matrices, and whether view is already baked into world.
+   Follow releases across disconnect, reload and exit. Reused addresses require fresh
+   provenance. A read-only native baseline is needed before choosing reusable data.
+3. For an original marker, use a calibrated hall-to-eye reference across independent
+   movement and camera changes, and use the same depth-tested world pass as the hall.
+   The existing SVG rig validates synthetic placement only. A host marker can use
+   original untextured triangles and skip guest model allocation altogether. A live
+   submission still needs a verified hall-only predicate and an admitted extra host
+   identity/pose stream. Leave the feature disabled until that path exists. Remain
+   outside all native graphics groups, including the staging group 4 and unclassified
+   group 5. Treat exit and disconnect as invalidating the marker immediately.
+
+If the fifth client never reaches a renderable hall, record these events separately:
+
+| Gate | Expected evidence |
+|---|---|
+| Room admission `0x088AE324` | Skadi92 observed a successful Ad Hoc group join followed by the game's `0x8052` room-full error once the joining client reported four other peers. Record the result for each client before looking for creation. |
+| Peer record `0x0889C9A4` | Separately compare the count with four and trace the insertion result. Four entries of `0xC8` at `+0x57C` end exactly where the next table starts at `+0x89C`. Keep the native table and lobby descriptors at their original sizes. |
+| Character creation | The branch's detached replay reaches the type-1 queue and the initial GameSys copy with synthetic records. Record dispatch at `0x09A7D598`, assignment of a Player at `0x088DB488`, and the first matching GE primitive as distinct events. |
+
+The [Skadi92 PR](https://github.com/LeWonkie/mhfu-remake-tools/pull/2) contains the
+MHFX equipment-message description and reports native tests with two hunters. Its
+changed-file list contains the findings document. The public branches inspected on
+Skadi92's MHForever fork did not expose the tested implementation. A source location
+and a compatibility check are prerequisites for sharing or extending MHFX.
