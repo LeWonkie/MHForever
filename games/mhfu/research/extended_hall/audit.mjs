@@ -7,7 +7,9 @@ const images = new Map([
     ['a33f5467105de0e1dcbc2d45a85393016748e61c0a109ba3cc561047b8dfc0f3', ['game_task', 0x157ed4]],
 ]);
 const globals = new Map([[0x089cc438, 'GameSys'], [0x09a4f0c4, 'PlayerManager']]);
-const base = 0x09a5f200;
+// The 64-byte MWo3 header is mapped at load_address, ahead of the first instruction.
+const headerSize = 64;
+const base = 0x09a5f200 + headerSize;
 const hex = n => '0x' + n.toString(16).padStart(8, '0');
 const op = w => w >>> 26;
 const rs = w => (w >>> 21) & 31;
@@ -103,7 +105,7 @@ export function audit(file) {
     const image = images.get(sha256);
     if (!image) throw Error('Expected an unmodified ULES01213 lobby_task or game_task overlay');
     const [overlay, length] = image;
-    return {disc: 'ULES01213', overlay, sha256, candidates: scan(file.subarray(64, 64 + length))};
+    return {disc: 'ULES01213', overlay, sha256, candidates: scan(file.subarray(headerSize, headerSize + length))};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     if (!process.argv[2]) throw Error('Supply one or more extracted EU overlay paths');

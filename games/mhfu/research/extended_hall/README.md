@@ -13,7 +13,7 @@ From the repository root, with C++20 and CMake (Node 18+ for the diagnostic test
     ctest --test-dir build/hall-lab -C Release --output-on-failure
 
 Alternatively, configure the parent build with -DMHF_MHFU_HALL_LAB=ON (default OFF)
-and build targets mhfu_hall_lab and mhfu_hall_probe. This enables only a developer executable.
+and build targets mhfu_hall_lab and mhfu_hall_probe. These are standalone developer executables.
 The standalone path compiles the repository's actual adhocctl.cpp with a scripted link.
 The simulation repeats the full event stream from each observer's viewpoint, serially, at
 4/5/8/16/20 members. It supplies explicit admissions separately from simulated link events.
@@ -87,13 +87,9 @@ Keep dumps private and outside the repository. Output is limited to indices, ali
 and pointer transitions. Pointer reuse cannot establish identity. Treat manager changes
 as a new baseline. A nonzero pointer does not prove a rendered hunter.
 
-Next capture 1→2→3→4→3 in one hall, then quest departure and return. Correlate changes
-with control events, watch writes to the corresponding manager fields and identify the
-EU allocation, initialization, update, render and destruction callers by overlay and PC.
-Compare network lengths and slot masks before and after the fourth join. Determine who
-owns slots 4/5, resource pools, queue bounds and collision registrations before attempting
-a fifth render. No EU native spawn, disconnect cleanup, pose decoder, quest packing or
-allocation size has been confirmed here. FUC addresses must not be transplanted.
+Next capture one through four members, then a departure, quest and return. Match the trace
+to control events. Ownership of player indices 4 and 5, animation resources, collisions,
+quest packing and the actual draw path still need verification. See the EU replay below.
 
 ## EU slot observer
 
@@ -151,3 +147,50 @@ manager + 12 + 4*index. FUC 0x088DD910 clears six entries and a second adjacent
 six-word range at +0x24. FUC 0x088DDC80 and 0x088DE4A4 iterate six entries.
 These addresses apply only to that ELF. No ownership of indices 4 and 5 follows
 from the accessor. The tool rejects mixing FUC ELF with EU overlay inputs.
+
+## EU 1.01 evidence and replay
+
+From this directory, supply local files from the same EU release:
+
+    node replay.mjs path/to/executable.elf path/to/lobby_task.ovl
+
+Alternatively set both MHF_HALL_EU_ELF and MHF_HALL_EU_LOBBY to absolute local
+file paths during CMake configuration. The optional fourth test is mhfu_hall_eu_replay.
+The ELF and overlay hashes are checked before interpreting any instructions.
+Do not commit the files or build cache. No game code is included here.
+
+The first instruction is at 0x09A5F240. The 64-byte MWo3 header starts at
+0x09A5F200. Earlier audit.mjs output placed overlay sites 0x40 too low.
+Regenerate reports. Absolute JAL targets and resident addresses were unaffected.
+The observer now queries the code range and also emits three masks: loading for nonzero
+manager stage words, mismatch for a Player index differing from its slot and unreadable
+when the index byte lies out of bounds. These are transient observations, not proof
+of a free slot, a network peer, or a stable render boundary.
+
+| EU address | Evidence | Interpretation |
+|---|---|---|
+| 0x088DAFC8 | Static, high | Clears two six-word arrays at manager +0x0C and +0x24 |
+| 0x088DCEBC | Replayed | Read slot 0..5, null outside range. 112 resident direct call sites, 99 lobby and 59 game sites with a candidate manager argument in the delay slot |
+| 0x088DB5D8 | Replayed | First free index across six pointers, -1 if full |
+| 0x088DB488 | Static, high | Stores at manager +0x0C + 4*index and writes index byte at Player +0x1E4. No local bounds check |
+| 0x088DBBBC, 0x088DBF3C | Static, medium | Resource preparation stages. First uses manager +0x24 + 4*index and GameSys +0x30 + 140*index |
+| 0x088DB608 | Static, high | Creation path. Index -1 invokes free search. One branch requests 0x1120 bytes aligned to 16 at 0x088DB688, calls lobby code at 0x09AA9218 and registers via 0x088DB488 |
+| 0x088DBA0C, 0x088DBB5C | Static, high | Remove one entry or iterate six for cleanup. Never invoke on an unverified index |
+| 0x088994AC | Static plus insertion replay | Reconcile identities. The insertion block 0x0889976C..0x0889980C (exclusive end) stops at four descriptors of eight bytes each. A local occupied entry is assumed in the replay |
+| lobby 0x09A6DFFC, 0x09A6E1A8 | Static plus loop-tail replay | Pass descriptor list and process remote indices 1..3. New assignment tests a bit. Existing entities have a timeout at Player +0x10F4 |
+| lobby 0x09A7C9B8, 0x09A7C95C | Static, high | Enqueue type 1, dispatch to 0x09A7D598. Eight 132-byte jobs are a work queue, not eight seats |
+| lobby 0x09A7D598 | Static, high | Reads slot at job +4. Can remove an existing entity. Sets the GameSys presence byte at 0x09A7D63C and calls the resource stages then creation |
+| lobby 0x09A7D858 | Static, high | Release and remove. Checks pending type-1 work before clearing presence at 0x09A7D8E8 |
+
+The replay runs only the indicated leaf bodies, insertion block and loop tail on
+synthetic data. It checks all 64 pointer masks, 640 lookups, eight descriptor
+occupancies and nine direct call edges. No native allocation or networking occurs.
+The counterfactual run varies two SLTI bounds in the interpreter only. When both
+are five, the insertion sets bit 4 and the loop would advance to index 4. This
+does not exercise the rest of reconciliation, actual packet receipt or spawning.
+
+**Do not extend the descriptor list in place.** The list starts at s3+0x50 in the
+caller. Index 4 spans +0x70..+0x77. Its sixth identity byte aliases +0x75, read
+at 0x09A6E27C before a conditional branch. The test verifies this overlap. The
+meaning of that field is unresolved. Use separate host storage for extra identities
+and retain the four native descriptors until every consumer is understood.

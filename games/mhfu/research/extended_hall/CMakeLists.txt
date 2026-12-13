@@ -11,6 +11,13 @@ target_compile_features(mhfu_hall_lab PRIVATE cxx_std_20)
 add_test(NAME mhfu_hall_lab COMMAND mhfu_hall_lab)
 find_program(hall_node node)
 if(hall_node)
+    # Keep private inputs out of the source tree. No files are required for normal CI.
+    set(MHF_HALL_EU_ELF "" CACHE FILEPATH "Optional local ULES01213 prepared executable")
+    set(MHF_HALL_EU_LOBBY "" CACHE FILEPATH "Optional local ULES01213 lobby_task.ovl")
+    if(MHF_HALL_EU_ELF AND MHF_HALL_EU_LOBBY)
+        add_test(NAME mhfu_hall_eu_replay COMMAND "${hall_node}" "${CMAKE_CURRENT_SOURCE_DIR}/replay.mjs"
+            "${MHF_HALL_EU_ELF}" "${MHF_HALL_EU_LOBBY}")
+    endif()
     add_test(NAME mhfu_hall_audit COMMAND "${hall_node}" --test "${CMAKE_CURRENT_SOURCE_DIR}/audit.test.mjs")
 endif()
 

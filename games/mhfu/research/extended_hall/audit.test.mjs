@@ -11,7 +11,7 @@ function words(...values) {
 test('signed low halves and register matching', () => {
     const sites = scan(words(0x3c08089d, 0x8d09c438, 0x3c0a09a5, 0x254bf0c4, 0x8d09f0c4));
     assert.deepEqual(sites.map(s => s.target), ['GameSys', 'PlayerManager']);
-    assert.equal(sites[0].pc, '0x09a5f204');
+    assert.equal(sites[0].pc, '0x09a5f244');
 });
 
 test('loop bound, conditional back edge and direct call', () => {
@@ -19,7 +19,7 @@ test('loop bound, conditional back edge and direct call', () => {
         const code = words(0x0e200001, 0x25080001, 0x2d090000 + bound, 0x1520fffc, 0);
         const [site] = scan(code);
         assert.equal(site.bound, bound);
-        assert.equal(site.start, '0x09a5f200');
+        assert.equal(site.start, '0x09a5f240');
         assert.deepEqual(site.calls, ['0x08800004']);
     }
     for (const branch of [0x15200001, 0x1500fffd, 0x1520ff80])
@@ -74,7 +74,7 @@ test('manager argument in a direct call delay slot', () => {
     const hits = scan(words(0x3c0809a5, 0x0e200001, 0x8d04f0c4));
     assert.equal(hits[0].callee, '0x08800004');
     assert.equal(hits[0].argument, 0);
-    assert.equal(hits[0].call, '0x09a5f204');
+    assert.equal(hits[0].call, '0x09a5f244');
 });
 
 test('resident accessor evidence needs bound, index, field and return', () => {
@@ -83,4 +83,10 @@ test('resident accessor evidence needs bound, index, field and return', () => {
     for (let i = 0; i < sequence.length; ++i)
         assert.equal(inspect(sequence.filter((_, n) => n !== i)), null);
     assert.throws(() => resident(Buffer.alloc(256)), /Unknown/);
+});
+
+import {replay} from './replay.mjs';
+
+test('EU block replay refuses an unrecognised executable', () => {
+    assert.throws(() => replay(Buffer.alloc(1024), Buffer.alloc(64)), /ULES01213/);
 });
