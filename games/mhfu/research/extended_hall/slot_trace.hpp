@@ -11,6 +11,7 @@
 namespace hall_lab {
 struct Slots {
     std::uint32_t sys{}, manager{}, local{};
+    unsigned loading{}, id_mismatch{}, unreadable{};
     std::array<std::uint32_t, 6> pointers{};
 };
 
@@ -23,13 +24,18 @@ std::optional<Slots> read_slots(const Memory &mem, std::uint32_t sys_global, std
     Slots s;
     s.sys = mem.load32(sys_global);
     s.manager = mem.load32(manager_global);
-    if (!valid(s.sys, 0x29) || !valid(s.manager, 0x24)) return {};
+    if (!valid(s.sys, 0x29) || !valid(s.manager, 0x3c)) return {};
     s.local = mem.load8(s.sys + 0x28);
     if (s.local >= s.pointers.size()) return {};
     for (unsigned i = 0; i < s.pointers.size(); ++i) {
         const auto p = mem.load32(s.manager + 0x0c + 4 * i);
         if (p && !valid(p, 4)) return {};
         s.pointers[i] = p;
+        const unsigned bit = 1u << i;
+        if (mem.load32(s.manager + 0x24 + 4*i)) s.loading |= bit;
+        // The EU registration routine stores the index at Player+0x1e4.
+        if (p && !valid(p, 0x1e5)) s.unreadable |= bit;
+        else if (p && mem.load8(p + 0x1e4) != i) s.id_mismatch |= bit;
     }
     return s;
 }
@@ -55,7 +61,9 @@ public:
     std::optional<Change> update(Area area, const Slots &next) {
         Change c;
         c.baseline = !last_ || area != area_ || next.manager != last_->manager || next.sys != last_->sys;
-        if (!c.baseline && last_->pointers == next.pointers && last_->local == next.local) return {};
+        if (!c.baseline && last_->pointers == next.pointers && last_->local == next.local &&
+            last_->loading == next.loading && last_->id_mismatch == next.id_mismatch &&
+            last_->unreadable == next.unreadable) return {};
         for (unsigned i = 0; i < next.pointers.size(); ++i) {
             const unsigned bit = 1u << i;
             const auto p = next.pointers[i];
@@ -85,7 +93,7 @@ void attach_trace(std::function<void()> &poll, Runtime &runtime, std::uint32_t s
         const auto now = runtime.now_us();
         if (now < next) return;
         next = now + 16000;
-        const auto *program = runtime.active_overlay_at(overlay_base);
+        const auto *program = runtime.active_overlay_at(overlay_base + 64u);
         const std::string_view name = program && program->name ? program->name : "";
         const Area area = name.ends_with("_ovl_lobby_task") ? Area::Lobby :
                           name.ends_with("_ovl_game_task") ? Area::Quest : Area::Outside;
@@ -97,10 +105,11 @@ void attach_trace(std::function<void()> &poll, Runtime &runtime, std::uint32_t s
         }
         if (auto c = observer.update(area, *slots)) {
             std::fprintf(stderr, "[eu-slots] us=%llu overlay=%s baseline=%u local=%u occupied=%02x "
-                         "appeared=%02x cleared=%02x replaced=%02x aliases=%02x\n",
+                         "appeared=%02x cleared=%02x replaced=%02x aliases=%02x loading=%02x mismatch=%02x unreadable=%02x\n",
                          stamp, area == Area::Lobby ? "lobby_task" : "game_task",
                          unsigned(c->baseline), unsigned(slots->local), c->occupied,
-                         c->appeared, c->cleared, c->replaced, c->aliases);
+                         c->appeared, c->cleared, c->replaced, c->aliases,
+                         slots->loading, slots->id_mismatch, slots->unreadable);
         }
     };
 }

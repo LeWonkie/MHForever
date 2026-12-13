@@ -20,7 +20,7 @@ struct Runtime {
     Memory mem;
     std::uint64_t clock{};
     const Memory &memory() const { return mem; }
-    const Program *active_overlay_at(Word) const { return &program; }
+    const Program *active_overlay_at(Word pc) const { CHECK(pc == 0x09a5f240); return &program; }
     auto now_us() const { return clock; }
 };
 
@@ -31,7 +31,7 @@ void trace_test() {
     data[sys] = 0x08801000;
     data[manager] = table - 12;
     data[0x08801028] = 0;
-    for (Word i = 0; i < 6; ++i) data[table + i*4] = 0;
+    for (Word i = 0; i < 12; ++i) data[table + i*4] = 0;
     Observer observer;
     unsigned polls = 0;
     std::function<void()> poll = [&] { ++polls; };
@@ -47,6 +47,7 @@ void trace_test() {
     };
     for (Word i = 0; i < 4; ++i) {
         data[table + i*4] = 0x08810000 + 0x10000*i;
+        data[data[table + i*4] + 0x1e4] = i;
         const auto c = tick();
         CHECK(c && c->occupied == (2u << i) - 1 && c->appeared == (i ? 1u << i : 0));
         CHECK(!tick());
@@ -55,6 +56,8 @@ void trace_test() {
     CHECK(tick()->cleared == 8);
     data[table + 16] = data[table];
     CHECK(tick()->aliases == 17);
+    CHECK(read_slots(rt.mem, sys, manager)->id_mismatch == 16);
+    data[0x088701e4] = 4;
     data[table + 16] = 0x08870000;
     CHECK(tick()->replaced == 16);
     rt.program.name = "eu_ovl_game_task";
@@ -62,6 +65,10 @@ void trace_test() {
     rt.program.name = "eu_ovl_lobby_task";
     CHECK(tick()->baseline);
     CHECK(polls == 13);
+    data[table + 24 + 5*4] = 2;
+    CHECK(tick() && read_slots(rt.mem, sys, manager)->loading == 32);
+    data[table + 20] = 0x09fffffc;
+    CHECK(tick() && read_slots(rt.mem, sys, manager)->unreadable == 32);
     data[manager] = 0xfffffffcu;
     CHECK(!read_slots(rt.mem, sys, manager));
     rt.clock += 16000;
