@@ -131,3 +131,23 @@ coordinate scale and calibrated camera reference because MHFU can bake the camer
 into each world matrix. Never reuse an arbitrary model draw for this transform.
 The rig is not submitted to the PSP renderer. Depth occlusion, animation playback,
 equipment geometry, real packet delivery and a timeout for silent members remain open.
+
+## Locating the resident player accessor
+
+    node resident.mjs executable.elf lobby_task.ovl game_task.ovl
+
+Supply the locally prepared EU executable. The two EU overlays are optional. The
+SHA-1 allowlist comes from region metadata. The scanner follows direct JAL targets
+in executable ELF sections and also tests targets with a candidate PlayerManager
+argument in a call delay slot. It seeks a six-element bound, scale by four, addition
+of the manager, a load at +12 and a return in the first 24 instructions. This is
+structural evidence only. Check actual branch destinations, register lifetimes,
+delay slots and aliases. The reference count excludes indirect calls and tail jumps.
+
+For comparison only, running resident.mjs with the known FUC v1.4.0 ELF alone
+identified one candidate, 0x088DF804 (112 resident direct call sites). Manual static
+review confirmed a signed index check, null outside 0..5 and a pointer load from
+manager + 12 + 4*index. FUC 0x088DD910 clears six entries and a second adjacent
+six-word range at +0x24. FUC 0x088DDC80 and 0x088DE4A4 iterate six entries.
+These addresses apply only to that ELF. No ownership of indices 4 and 5 follows
+from the accessor. The tool rejects mixing FUC ELF with EU overlay inputs.

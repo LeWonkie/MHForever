@@ -63,6 +63,14 @@ export function scan(code) {
                 const use = word(j);
                 if (rs(use) !== rt(w) || ![35, 9].includes(op(use))) continue;
                 const target = globals.get(((w & 65535) * 65536 + imm(use)) >>> 0);
+                // A JAL executes its delay instruction before transferring control.
+                // A manager load there can be an argument to a resident function,
+                // never evidence of straight-line data flow past the call.
+                if (target === 'PlayerManager' && op(use) === 35 && rt(use) >= 4 && rt(use) <= 7 &&
+                    op(word(j - 1)) === 3) {
+                    sites.push({managerLoad: hex(base + j * 4), argument: rt(use) - 4,
+                        call: hex(base + (j - 1) * 4), callee: hex((word(j - 1) & 0x03ffffff) * 4)});
+                }
                 if (target === 'PlayerManager' && j === i + 1 && op(use) === 35 && rt(use)) {
                     const uses = slotUses(word, j + 1, code.length / 4, rt(use));
                     if (uses.length) sites.push({managerLoad: hex(base + j * 4), uses});

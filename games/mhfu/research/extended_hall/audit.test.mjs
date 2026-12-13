@@ -67,3 +67,20 @@ test('direct and indexed manager fields with kills and control-flow barriers', (
     for (const barrier of [0x0e200001, 0x25290004, 0x8d290000, 0x10000003])
         assert.deepEqual(uses(barrier, 0xad200020), []);
 });
+
+import {inspect, resident} from './resident.mjs';
+
+test('manager argument in a direct call delay slot', () => {
+    const hits = scan(words(0x3c0809a5, 0x0e200001, 0x8d04f0c4));
+    assert.equal(hits[0].callee, '0x08800004');
+    assert.equal(hits[0].argument, 0);
+    assert.equal(hits[0].call, '0x09a5f204');
+});
+
+test('resident accessor evidence needs bound, index, field and return', () => {
+    const sequence = [0x2ca80006, 0x00054880, 0x00895021, 0x8d42000c, 0x03e00008];
+    assert.deepEqual(inspect(sequence), {negativeGuardCandidate:false});
+    for (let i = 0; i < sequence.length; ++i)
+        assert.equal(inspect(sequence.filter((_, n) => n !== i)), null);
+    assert.throws(() => resident(Buffer.alloc(256)), /Unknown/);
+});
