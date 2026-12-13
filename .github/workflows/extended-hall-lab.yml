@@ -1,0 +1,27 @@
+name: Extended hall lab
+
+on:
+  push:
+    branches:
+      - research/mhfu-extended-multiplayer-halls
+
+permissions:
+  contents: read
+
+jobs:
+  hall-lab:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure standalone lab
+        run: |
+          node --version
+          cmake -S games/mhfu/research/extended_hall -B build/hall-lab -DCMAKE_BUILD_TYPE=Release
+      - name: Build lab and probe
+        run: cmake --build build/hall-lab --target mhfu_hall_lab mhfu_hall_probe --parallel 2
+      - name: Run lab tests
+        run: |
+          node --test games/mhfu/research/extended_hall/audit.test.mjs
+          ctest --test-dir build/hall-lab --output-on-failure --no-tests=error
