@@ -15,7 +15,7 @@ struct Roster {
         Mac mac{};
         std::uint32_t entry{};
     };
-    std::array<Hunter, 19> hunters{}; // three native guests and up to sixteen figurants
+    std::array<Hunter, 19> hunters{}; // the other hunters in a hall of 20
     std::size_t count = 0;
 
     void add(Mac mac, std::uint32_t entry) {
