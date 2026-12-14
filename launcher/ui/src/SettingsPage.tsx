@@ -12,12 +12,7 @@ import { anisotropyLevels, frameRates, hudSizes, resolutions, screenLayouts, son
 import { setNavigationPaused } from './gamepad';
 import { groupTitles3ds, keyGroups, keyLabel, labels3ds, reservedKeys, reservedKeys3ds } from './keys';
 import { anySourcePressed, assignSource, padGroups, padLabel, pressedSource, stickChoices } from './pad';
-
-const rise = (delay: number) => ({
-  initial: { opacity: 0, y: 18, filter: 'blur(6px)' },
-  animate: { opacity: 1, y: 0, filter: 'blur(0px)' },
-  transition: { duration: 0.6, delay, ease: [0.22, 1, 0.36, 1] as const },
-});
+import { rise } from './rise';
 
 // The languages every regional disc of the game offers. '' leaves the choice to the game's own language screen, which is
 // what the original shows at every start; picking one makes the game boot in that language and answer its screen
@@ -744,7 +739,7 @@ export function GameSettingsPage({ state, onChange, onChangeCopy, onRemoveCopy, 
   // Freedom Unite's own enhancements (widescreen, HUD scale, the Game section); Freedom 2 has its widescreen. Frame
   // interpolation is the frontend's and works for every game.
   const enhanced = !game || game.id === 'mhfu';
-  const widescreen = enhanced || game.id === 'mhf2'; // Freedom 2 has Freedom Unite's widescreen (its camera hooks)
+  const widescreen = enhanced || game.id === 'mhf2' || game.id === 'mhp3'; // these have Freedom Unite's widescreen (its camera hooks)
   // A 3DS copy runs on the 3DS runtime: its own video options, and none of the PSP games' audio, controls or language.
   const is3ds = game?.platform === '3ds';
   const android = state.platform === 'android';
@@ -1048,7 +1043,7 @@ export function GameSettingsPage({ state, onChange, onChangeCopy, onRemoveCopy, 
           <div className="srow">
             <div className="slabel">
               <b>Saved in</b>
-              <span className="path">{is3ds ? copySavesPath(state.savesFolder, game.discId) : copySavesPath(state.savesFolder, game.discId, 'PSP', 'SAVEDATA')}</span>
+              <span className="path">{is3ds ? copySavesPath(state.savesFolder, game.discId) : copySavesPath(state.savesFolder, game.savesId ?? game.discId, 'PSP', 'SAVEDATA')}</span>
             </div>
           </div>
         )}

@@ -1165,6 +1165,25 @@ int main(int argc, char **argv) {
         CHECK(fs::exists(base / "data" / "textures" / ".backup"));
         CHECK(!l.install_texture_pack(eu, download, [](double, const std::string &) { return false; }, error) && error == "Cancelled");
         CHECK(fs::exists(l.installed_texture_pack(eu) / "eu.png"));
+        // From a list of files, as the folder an Android player chose: the ini files come first, so that a pack for another
+        // game is refused before its images; nothing is written outside the pack.
+        {
+            using File = Launcher::PackFile;
+            const std::vector<File> files{{"eu.png", 3}, {"ui/hud/a.png", 3}, {"textures_FU_EU.ini", 3}, {"textures.ini", 3}, {"../out.png", 3}, {".hidden", 3}};
+            std::vector<std::string> copied;
+            const Launcher::PackCopy copy = [&](std::size_t file, const fs::path &to, std::string &) {
+                copied.push_back(files[file].path);
+                put(to, files[file].path.ends_with(".ini") ? "[options]\nhash = quick\n[hashes]\n000000000000000000000002 = eu.png\n" : "png");
+                return true;
+            };
+            const auto go_on = [](double, const std::string &) { return true; };
+            CHECK(l.install_texture_pack(eu, files, copy, 1, go_on, error));
+            CHECK(copied.size() == 4 && copied[0].ends_with(".ini") && copied[1].ends_with(".ini"));
+            CHECK(fs::exists(l.installed_texture_pack(eu) / "ui" / "hud" / "a.png") && !fs::exists(base / "data" / "textures" / "out.png"));
+            CHECK(l.install_texture_pack(eu, files, [](std::size_t, const fs::path &, std::string &why) { why = "gone"; return false; }, 3, go_on, error) == false);
+            CHECK(error.find("gone") != std::string::npos && fs::exists(l.installed_texture_pack(eu) / "eu.png"));
+            CHECK(!l.install_texture_pack(eu, std::vector<File>{{"a.png", 3}}, copy, 1, go_on, error));
+        }
         // Removing MHForever's copy deletes it; the download is untouched, and the other copy's settings too.
         CHECK(l.set_texture_pack(us, download));
         CHECK(l.set_texture_pack(eu, {}));
@@ -1331,6 +1350,56 @@ int main(int argc, char **argv) {
         CHECK(again.state()["games"].as_array().size() == 1 && again.state()["selectedDisc"].as_string() == "ULES01213");
     }
 
+    // Play time is each copy's own, next to the total of every game.
+    {
+        const fs::path base = dir / "stats_base", data = dir / "stats_data";
+        fs::create_directories(base);
+        fs::create_directories(data);
+        const std::string old_total = R"("stats": {"secondsPlayed": 7200, "sessions": 3, "lastPlayed": 1700000000})";
+        const auto library = [&](const std::string &games, const std::string &stats) {
+            std::ofstream(data / "launcher.json") << R"({"games": [)" << games << "], " << stats << "}";
+        };
+        const std::string unite = R"({"discId": "ULES01213", "isoPath": "a.iso"})", freedom = R"({"discId": "ULES00318", "isoPath": "b.iso"})";
+        const auto stats_of = [](Launcher &l, const std::string &disc_id) {
+            const Json state = l.state();
+            for (const auto &g : state["games"].as_array()) {
+                if (g["discId"].as_string() == disc_id) return g["stats"];
+            }
+            return Json();
+        };
+        // Several copies: what was played before cannot be told apart, so it stays in the total alone.
+        library(unite + ", " + freedom, old_total);
+        {
+            Launcher l(base, data);
+            CHECK(stats_of(l, "ULES01213")["sessions"].as_number() == 0 && stats_of(l, "ULES00318")["sessions"].as_number() == 0);
+            CHECK(stats_of(l, "ULES00318")["lastPlayed"].is_null());
+            CHECK(l.select_game("ULES00318")); // the copy a session counts for is the one it started, not the one shown
+            l.record_session("ULES01213", 100);
+            l.record_session("ULES01213", 50);
+            CHECK(stats_of(l, "ULES01213")["secondsPlayed"].as_number() == 150 && stats_of(l, "ULES01213")["sessions"].as_number() == 2);
+            CHECK(stats_of(l, "ULES01213")["lastPlayed"].as_number() > 1700000000);
+            CHECK(stats_of(l, "ULES00318")["sessions"].as_number() == 0);
+            CHECK(l.state()["stats"]["secondsPlayed"].as_number() == 7350 && l.state()["stats"]["sessions"].as_number() == 5);
+        }
+        Launcher again(base, data); // survives a restart, and is not handed out again
+        CHECK(stats_of(again, "ULES01213")["sessions"].as_number() == 2 && stats_of(again, "ULES00318")["sessions"].as_number() == 0);
+        again.remove_game("ULES01213"); // removing a copy keeps the total
+        CHECK(again.state()["stats"]["sessions"].as_number() == 5);
+        // One copy: everything played before was it.
+        library(unite, old_total);
+        {
+            Launcher l(base, data);
+            CHECK(stats_of(l, "ULES01213")["secondsPlayed"].as_number() == 7200 && stats_of(l, "ULES01213")["sessions"].as_number() == 3);
+            CHECK(stats_of(l, "ULES01213")["lastPlayed"].as_number() == 1700000000);
+        }
+        // Removed and added again: its own count is still there.
+        library(unite, old_total + R"(, "gameStats": {"ULES01213": {"secondsPlayed": 60, "sessions": 1, "lastPlayed": 1700000000}})");
+        Launcher back(base, data);
+        CHECK(stats_of(back, "ULES01213")["secondsPlayed"].as_number() == 60 && stats_of(back, "ULES01213")["sessions"].as_number() == 1);
+        // A launch says which copy it starts.
+        CHECK(back.plan_launch("").disc_id == "ULES01213");
+    }
+
     // The Japanese disc speaks only Japanese and has no language screen: a language chosen for its copy never reaches
     // the game.
     {
@@ -1427,6 +1496,34 @@ int main(int argc, char **argv) {
             CHECK((std::find(plan.args.begin(), plan.args.end(), "--smaa") != plan.args.end()) == enabled);
         }
     }
+
+    // Portable 3rd's Japanese copy and its English translation: one program, one saves folder.
+    for (const char *disc : {"ULJM05800", "ULJM05800-EN"}) {
+        const CatalogEntry *entry = nullptr;
+        for (const auto &e : catalog()) {
+            if (std::string_view(e.disc_id) == disc) entry = &e;
+        }
+        if (entry == nullptr) continue; // a build without Portable 3rd
+        const fs::path base = dir / (std::string("p3rd_") + disc), data = base / "data";
+        fs::create_directories(data);
+        const fs::path image = base / "disc.iso";
+        std::ofstream(image) << "synthetic image";
+        std::ofstream(base / (std::string(disc) + "_EBOOT.BIN"), std::ios::binary) << std::string(entry->dev_executable_size, '\0');
+#if defined(_WIN32)
+        std::ofstream(base / "mhp3-jp.exe") << "synthetic program";
+#else
+        std::ofstream(base / "mhp3-jp") << "synthetic program";
+#endif
+        std::ofstream(data / "launcher.json") << "{\"games\":[{\"discId\":\"" << disc << "\",\"isoPath\":\""
+                                              << image.generic_string() << "\"}]}";
+        Launcher l(base, data);
+        const auto plan = l.plan_launch("mhp3");
+        CHECK(plan.error.empty());
+        const auto stick = std::find(plan.args.begin(), plan.args.end(), "--memstick");
+        CHECK(stick != plan.args.end() && stick + 1 != plan.args.end() && fs::path(*(stick + 1)).filename() == "ULJM05800");
+        CHECK(saves_id(disc) == "ULJM05800");
+    }
+    CHECK(saves_id("ULES01213") == "ULES01213");
 
     // SMAA launch argument for Freedom (mhf1), using synthetic files only.
     for (const auto &edition : catalog()) {

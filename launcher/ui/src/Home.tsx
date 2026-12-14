@@ -7,6 +7,7 @@ import { AlertIcon, CheckIcon, FolderIcon, PlayIcon, PlusIcon, SlidersIcon } fro
 import { hours, lastPlayed, resolutions } from './format';
 import { formatRoomCode, newRoomCode } from './rooms';
 import { copyEdition, editionName, formatInvite, readInvite, sharesHalls } from './roomInvite';
+import { rise } from './rise';
 
 type Props = {
   state: State;
@@ -19,12 +20,6 @@ type Props = {
   onSelectCopy: (discId: string) => Promise<void>;
   onCopy: (text: string, label: string) => void;
 };
-
-const rise = (delay: number) => ({
-  initial: { opacity: 0, y: 18, filter: 'blur(6px)' },
-  animate: { opacity: 1, y: 0, filter: 'blur(0px)' },
-  transition: { duration: 0.6, delay, ease: [0.22, 1, 0.36, 1] as const },
-});
 
 export function Hero({ state, onPlay, onAddCopy, onLocateExecutable, onSettings }: Omit<Props, 'onOnlineSettings' | 'onRoom' | 'onCopy' | 'onSelectCopy'>) {
   const [m, setM] = useState({ x: 0, y: 0 });
@@ -107,8 +102,8 @@ export function Hero({ state, onPlay, onAddCopy, onLocateExecutable, onSettings 
             <span className="chip" style={{ alignSelf: 'flex-start' }}>Welcome</span>
             <h1>Bring your game.</h1>
             <p>{state.platform === 'android'
-              ? 'Add your own copy of Freedom or Freedom Unite and play it natively on Android. Nothing is downloaded and nothing leaves your device.'
-              : 'Add your own copy of Freedom or Freedom Unite and play it natively on PC. Nothing is downloaded and nothing leaves your computer.'}</p>
+              ? 'Add your own copy of a Monster Hunter game and play it natively on Android. Nothing is downloaded and nothing leaves your device.'
+              : 'Add your own copy of a Monster Hunter game and play it natively on PC. Nothing is downloaded and nothing leaves your computer.'}</p>
             <div className="row-wrap" style={{ marginTop: 6 }}>
               <button className="play" onClick={onAddCopy} data-nav-default>
                 <PlusIcon size={22} color="#1a1208" /> Add my copy
@@ -246,7 +241,8 @@ function RoomCard({ state, onOnlineSettings, onRoom, onCopy, onSelectCopy, onAdd
 
 export function Home(props: Props) {
   const { state } = props;
-  const s = state.stats;
+  const s = selectedGame(state)?.stats ?? { secondsPlayed: 0, sessions: 0, lastPlayed: null };
+  const total = state.stats;
   return (
     <>
       <Hero {...props} />
@@ -269,7 +265,13 @@ export function Home(props: Props) {
               <span className="muted" style={{ fontSize: 13 }}>{s.sessions === 1 ? 'session' : 'sessions'}</span>
             </div>
           </div>
-          <span className="muted" style={{ fontSize: 13 }}>Last played: {lastPlayed(s.lastPlayed)}</span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="muted" style={{ fontSize: 13 }}>Last played: {lastPlayed(s.lastPlayed)}</span>
+            {/* The other games', and older play time no game was noted for. */}
+            {total.sessions > s.sessions && (
+              <span className="muted" style={{ fontSize: 13 }}>All games: {hours(total.secondsPlayed)}, {total.sessions} {total.sessions === 1 ? 'session' : 'sessions'}</span>
+            )}
+          </div>
         </div>
       </motion.div>
     </>

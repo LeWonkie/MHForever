@@ -63,13 +63,16 @@ This uses your own copy of the game and never produces anything that may be comm
    ```
    Every region has its own program, because the recompiled code is the release's own. The European one is `mhfu`; for
    North America generate from `ULUS10391` and configure with `-DMHF_MHFU_PROGRAM_NAME=mhfu-us`, for Japan from
-   `ULJM05500` with `-DMHF_MHFU_PROGRAM_NAME=mhfu-jp`, so the launcher finds it (it starts `mhfu`, `mhfu-us` or `mhfu-jp`
-   by the disc in the library).
+   `ULJM05500` with `-DMHF_MHFU_PROGRAM_NAME=mhfu-jp`, and for FUComplete from `ULJM05500-FUC` with `mhfu-fuc`, so the
+   launcher finds it (it starts the program of the copy chosen in the library).
 4. Run it: `build/game/games/mhfu/mhfu --iso <your.iso> --exe <decrypted EBOOT> --window`
    (`--dump-frames <dir>` saves PNGs of the screen, `--trace` logs every system call, `--seconds N` stops after N s).
 
+Freedom, Freedom 2 and Portable 3rd are built the same way: `docs/16-mhf1-module.md` section 3, `docs/18-mhf2-module.md`
+section 3 and `docs/20-mhp3-module.md` section 4. For 4 Ultimate see `docs/15-mh4u-plan.md`, and for the Android app `docs/19-android.md` section 3.
+
 Keyboard: arrows = D-pad, WASD = analog stick, K/L/J/I = cross/circle/square/triangle, Q/E = L/R, Enter = Start,
-Backspace = Select. The launcher's Settings → Controls changes them, and `--keymap "south=KeyK,east=KeyL,..."` does the
+Backspace = Select. The launcher's Game settings → Controls changes them, and `--keymap "south=KeyK,east=KeyL,..."` does the
 same from the command line (`--padmap` for the controller's buttons). Any controller SDL recognizes works (Xbox layout: A = cross, B = circle, X = square, Y = triangle).
 
 ### Trying online play (developers)
@@ -118,7 +121,7 @@ with their generated code, and the machine's paths in `user_data/release/release
 | `build` | Builds every Windows build folder and runs the test suite. It then syncs the commit's sources to the WSL tree and builds every Linux folder. It writes both archives with their `.sha256`, and, with an `[android]` section in `release.toml`, the Android APK (`docs/19-android.md`). Before each folder it checks that C: still has room. |
 | `smoke` | Checks both archives against their `.sha256`. Every program must start, the CLI must report the version, and 4 Ultimate must boot hidden to its menu (it uses the runtime's own dump, on a virtual display on Linux). Then the latest published release updates itself to these archives through a `file://` release, with scratch settings and saves. The APK must have this version, every game and the release key. |
 | `pr` | Pushes the branch and opens "Bump version to <version>". It refuses if the archives were built from another commit or if smoke has not passed. |
-| `publish` | Run after that pull request is merged. It checks that `main` has exactly the tree the archives were built from, then tags `v<version>` on it and publishes the release with `RELEASE_NOTES.md`, both archives and the APK. It compares GitHub's checksums with its own, then updates the previous release through GitHub for real. |
+| `publish` | Run after that pull request is merged. It checks that `main` has exactly the tree the archives were built from, then tags `v<version>` on it and publishes the release with `RELEASE_NOTES.md`, both archives and the APK, not their `.sha256` files (GitHub shows each file's checksum itself). It compares GitHub's checksums with its own, then updates the previous release through GitHub for real. |
 | `status` | Shows what is done. |
 
 Everything a release makes goes into `user_data/release/<version>/`: logs, archives, notes, the 4 Ultimate menu dumps,

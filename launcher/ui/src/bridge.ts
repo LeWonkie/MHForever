@@ -13,6 +13,7 @@ export interface Game {
   region: string; // or a patched edition's own name (FUComplete)
   market?: string; // EU, US or JP: the disc the copy comes from
   discId: string;
+  savesId?: string; // the name of its saves folder, when the launcher says it (a translated copy uses the release's)
   iconUrl?: string | null; // the player's own ICON0.PNG as a bounded PNG data URL; absent when there is none
   hasCover?: boolean; // a cover file for the Library card exists in the launcher's data folder
   coverVersion?: number; // bumped when the cover changes, so the UI refetches it
@@ -23,6 +24,7 @@ export interface Game {
   verification: Verification;
   supported: boolean;
   platform?: string; // 'psp' (a disc image) or '3ds' (a cartridge image, started with the 3DS runtime)
+  stats?: Stats; // this copy's own play time
 }
 
 export interface Settings {
@@ -150,11 +152,12 @@ export interface State {
   padDefaults: Record<string, string>;
   games: Game[];
   selectedDisc: string; // the copy Home, Settings and Play work on (chosen in the Library)
-  stats: Stats;
+  stats: Stats; // every game together; each copy's own is in its Game
   executable: { path: string; found: boolean };
   savesFolder: string; // where the saves are kept (Settings > Storage)
   savesFolderCustom: boolean; // the player chose it; false: the default one
   texturePackInstalled: boolean; // the shown copy's texture pack is MHForever's copy of it (removing it deletes it)
+  texturePackMissing?: boolean; // its folder is gone
   fdxData?: boolean; // the shown copy's saves hold Freedom DX's FDXDAT folder
 }
 
@@ -328,7 +331,7 @@ type Native = {
   // Texture packs: 'review' asks for a folder and reviews the pack in it, 'use' uses it where it is, 'copy' copies it
   // into MHForever's folder (events: texturePackProgress, then texturePackDone or texturePackFailed), 'cancel' stops the
   // copy, 'on'/'off' switch it, 'none' forgets it (deleting MHForever's copy).
-  mhf_texturePack(mode: 'review' | 'use' | 'copy' | 'cancel' | 'on' | 'off' | 'none'): Promise<{ picked?: boolean; review?: PackReview; error?: string; state: State }>;
+  mhf_texturePack(mode: 'review' | 'use' | 'copy' | 'cancel' | 'on' | 'off' | 'none'): Promise<{ picked?: boolean; copying?: boolean; review?: PackReview; error?: string; state: State }>;
   // Text font: 'choose' asks for a font file and uses it for the chosen copy, 'default' goes back to the default font.
   mhf_textFont(mode: 'choose' | 'default'): Promise<{ picked?: boolean; error?: string; state: State }>;
   // Freedom DX: asks for the FDXDAT folder of the player's download and copies it into the copy's saves.
@@ -366,7 +369,7 @@ function simulated(): Native {
     up: 'dpad_up', down: 'dpad_down', left: 'dpad_left', right: 'dpad_right', stick: 'left',
   };
   const state: State = {
-    version: '0.16.0-dev',
+    version: '0.17.1-dev',
     platform: 'browser',
     pseudonym: 'Hunter',
     nostrKey: Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''),
@@ -463,9 +466,12 @@ function simulated(): Native {
       setTimeout(() => emit({ type: 'launch', phase: 'starting' }), 700);
       setTimeout(() => emit({ type: 'launch', phase: 'running' }), 1600);
       setTimeout(() => {
-        state.stats.sessions += 1;
-        state.stats.secondsPlayed += 3725;
-        state.stats.lastPlayed = Math.floor(Date.now() / 1000);
+        const played = selectedGame(state);
+        for (const stats of [state.stats, ...(played ? [played.stats ??= { secondsPlayed: 0, sessions: 0, lastPlayed: null }] : [])]) {
+          stats.sessions += 1;
+          stats.secondsPlayed += 3725;
+          stats.lastPlayed = Math.floor(Date.now() / 1000);
+        }
         emit({ type: 'exited', code: 0, seconds: 3725 });
         emit({ type: 'state', state: copy() });
       }, 6000);

@@ -18,8 +18,9 @@ Why on this PC and not in GitHub Actions: the game programs are built from code 
 copies of the games (user_data/generated), which never goes into the repository (scripts/check_repo_content.py).
 
 The machine's paths are in user_data/release/release.toml (scripts/release/release.example.toml). Everything a release
-makes goes into user_data/release/<version>/: logs, the archives and their .sha256 files, RELEASE_NOTES.md,
-RELEASE_TITLE_AND_DISCORD.md (written by hand from PRS.md), build-info.json (the commit the archives were built from).
+makes goes into user_data/release/<version>/: logs, the archives and their .sha256 files (local checks only, never
+uploaded), RELEASE_NOTES.md, RELEASE_TITLE_AND_DISCORD.md (written by hand from PRS.md), build-info.json (the commit
+the archives were built from).
 The steps after `prepare` read the version from CMakeLists.txt, so they run on the release branch.
 """
 from __future__ import annotations
@@ -513,7 +514,7 @@ def smoke_android(cfg: dict, version: str) -> None:
     if f"versionName='{version}'" not in badging:
         fail(f"the APK is not version {version}")
     with zipfile.ZipFile(apk) as z:
-        games = sorted(re.findall(r"lib/arm64-v8a/lib(mhf(?:u|1|2)[a-z-]*)\.so", "\n".join(z.namelist())))
+        games = sorted(re.findall(r"lib/arm64-v8a/lib(mh(?:fu|f1|f2|p3)(?:-[a-z0-9]+)*)\.so", "\n".join(z.namelist())))
     wanted = sorted(cfg["android"]["games"].values())
     if games != wanted:
         fail(f"the APK has {', '.join(games)}, not {', '.join(wanted)}")
@@ -605,7 +606,7 @@ def smoke_windows(cfg: dict, version: str, zip_path: Path, work: Path) -> None:
     say(f"{reported}; beside the launcher: {' '.join(sorted(os.listdir(x)))}")
     # The game programs and the 3DS runtime (lowercase: Windows matches names without case, and MHForever.exe is the
     # launcher's window, which would stay open).
-    games = sorted(p for p in apps.glob("*.exe") if p.name.startswith(("mhfu", "mhf1", "mhf2", "mhf_")))
+    games = sorted(p for p in apps.glob("*.exe") if p.name.startswith(("mhfu", "mhf1", "mhf2", "mhp3", "mhf_")))
     for exe in games:
         r = run([str(exe)], env=env, check=False, capture=True, timeout=30)
         said = (r.stdout + r.stderr).strip().splitlines()
@@ -744,9 +745,9 @@ def cmd_publish(args) -> None:
         built.append(apk_path(version))
         if not built[-1].is_file():
             fail(f"{built[-1].name} is missing: run `release.py build --android-only` and `release.py smoke --android-only`")
-    files = [f for a in built for f in (a, Path(f"{a}.sha256"))]
+    # Only the packages: GitHub shows each asset's SHA-256 itself, and the updater reads it from there.
     run(["gh", "release", "create", f"v{version}", "--repo", REPO, "--target", target, "--title", title, "--notes-file",
-         str(notes), *map(str, files)])
+         str(notes), *map(str, built)])
     published = json.loads(gh("release", "view", f"v{version}", "--repo", REPO, "--json", "assets,url"))
     digests = {a["name"]: a.get("digest", "").removeprefix("sha256:") for a in published["assets"]}
     for a in built:

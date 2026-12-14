@@ -58,8 +58,8 @@ void usage() {
                  "The copy used is the one chosen in the launcher, else the first one that can be played; a disc id such as\n"
                  "ULES01213 (Europe), ULUS10391 (North America), ULJM05500 (Japan) or ULJM05500-FUC (FUComplete) for\n"
                  "Freedom Unite, or ULES00318 (Europe), ULUS10084 (North America), ULJM05066 (Japan) or ULES00318-FDX\n"
-                 "(Freedom DX) for Freedom, or ULES00851 (Europe) or ULUS10266 (North America) for Freedom 2, picks\n"
-                 "another.\n");
+                 "(Freedom DX) for Freedom, or ULES00851 (Europe) or ULUS10266 (North America) for Freedom 2, or\n"
+                 "ULJM05800 (Japan) or ULJM05800-EN (English patch) for Portable 3rd, picks another.\n");
 }
 
 bool contains(const char *const *list, std::size_t count, const std::string &name) {
@@ -420,7 +420,7 @@ int play(const std::vector<std::string> &args) {
         return 1;
     }
     launcher.import_game_controls();
-    if (seconds >= 5) launcher.record_session(seconds);
+    if (seconds >= 5) launcher.record_session(plan.disc_id, seconds);
     return 0;
 }
 

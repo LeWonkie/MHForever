@@ -7,33 +7,34 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/github/license/Mango77x/MHForever)](LICENSE)
 [![Website](https://img.shields.io/badge/website-mango77x.github.io%2FMHForever--site-f2a541)](https://mango77x.github.io/MHForever-site/)
 
-**PSP Monster Hunter games on PC: an unofficial native port through static recompilation.**
+**Classic Monster Hunter games on PC and Android: unofficial native ports through static recompilation.**
 
-MHForever turns the PSP versions of *Monster Hunter Freedom Unite*, *Monster Hunter Freedom* and *Monster Hunter Freedom 2*
-into native PC programs:
-no emulator, any controller, and a launcher that sets everything up from your own disc image. Each game is a module of
-its own, and more games of the series are planned.
+MHForever turns the PSP versions of *Monster Hunter Freedom Unite*, *Monster Hunter Freedom*, *Monster Hunter Freedom 2*
+and *Monster Hunter Portable 3rd* into native programs for Windows, Linux and Android (preview): no emulator, any
+controller, and a launcher that sets everything up from your own disc image. *Monster Hunter 4 Ultimate* (3DS) runs as a
+preview. Each game is a module of its own, and more games of the series are planned.
 
-> Not affiliated with, endorsed by or sponsored by Capcom or Sony. Requires your own legitimate copy of the game.
+> Not affiliated with, endorsed by or sponsored by Capcom, Sony or Nintendo. Requires your own legitimate copy of the game.
 > No game assets are included or downloaded: no disc image, textures, models, audio, text or saves. "Monster Hunter" is
 > a trademark of its owner and is used here only to describe which games the project works with.
 
-Website: **https://mango77x.github.io/MHForever-site/** · Discord: **https://discord.gg/6xrxY2buDf** (bring your own
-copy of the game; no piracy talk) · Bugs: [issues](https://github.com/Mango77x/MHForever/issues)
+Discord: **https://discord.gg/6xrxY2buDf** (bring your own copy of the game; no piracy talk)
 
-## Extended Gathering Hall research branch
+Bugs: [issues](https://github.com/Mango77x/MHForever/issues)
 
-This branch builds on v0.16.0 for Freedom Unite Europe (ULES01213 v1.01).
-Use the same build and options on every client, with disposable copies of your saves.
+## Extended Gathering Hall
 
-- `--extended-halls` uses Dexter's extended room and host-assigned quest seats. The board
-  relays queries and details without adding the browser to the host's peer list.
-- `--hall-no-group` uses the same board and seats in the test room `NGHA1101`.
-  Close and reopen the board to see another page.
+This fork combines Mango's v0.17.1 with the extended hall for Freedom Unite Europe
+(ULES01213 v1.01). Leave Extended halls disabled to use the normal ad hoc halls
+with other MHForever clients. For the extended hall, everyone must use a Hall build.
+
+- Enable **Extended halls** in the launcher to use the extended room and host-assigned
+  quest seats. The board relays lists and details across parties.
+- `--hall-no-group` uses the same board and seats in its own experimental room.
+  If there are more than four quests, press Triangle in front of the board and then Square.
 - Add `--hall-felyne-meal` for meals at the hall table.
 
-The 0031 comparison build is pinned to `6227eb7`.
-See the [Windows test guide and patch history](https://github.com/Skadi92/mhfu-remake-tools/tree/hall-no-group-integration/work/extended-gathering-hall/mhforever).
+See the [Windows guides](https://github.com/Skadi92/mhfu-remake-tools/tree/hall-board-stability/work/extended-gathering-hall/mhforever).
 
 ## Supported games
 
@@ -44,14 +45,23 @@ See the [Windows test guide and patch history](https://github.com/Skadi92/mhfu-r
 | **Monster Hunter Freedom** | Europe (`ULES00318`, v1.01), North America (`ULUS10084`, v1.00) | **Playable** |
 | Monster Hunter Portable | Japan (`ULJM05066`, v1.03) | **Playable** |
 | Monster Hunter Freedom + Freedom DX | Europe, North America and Japan (original or English), patched with Freedom DX v1.8.6 | **Playable** |
-| Monster Hunter 4 Ultimate (3DS) | Europe (`CTR-P-BFGP`) and North America (`CTR-P-BFGE`), v1.0 only (not the 1.1 update), a decrypted cartridge image (`.cci`) | **Preview** (0.14.0; North America since 0.14.1), offline |
-| Monster Hunter 4G (3DS) | Japan (`CTR-P-BFGJ`, the Rev 1 cartridge), a decrypted cartridge image (`.cci`) | **Preview** (0.15.0), offline |
-| **Monster Hunter Freedom 2** | Europe (`ULES00851`, v1.01), North America (`ULUS10266`, v1.01) | **Playable** (0.15.0) |
+| **Monster Hunter Freedom 2** | Europe (`ULES00851`, v1.01), North America (`ULUS10266`, v1.01) | **Playable** |
+| **Monster Hunter Portable 3rd** | Japan and Asia (`ULJM05800`, v1.02), also with the English fan patch | **Playable** |
+| Monster Hunter 4 Ultimate (3DS) | Europe (`CTR-P-BFGP`) and North America (`CTR-P-BFGE`), v1.0 only (not the 1.1 update), a decrypted cartridge image (`.cci`) | **Preview**, offline |
+| Monster Hunter 4G (3DS) | Japan (`CTR-P-BFGJ`, the Rev 1 cartridge), a decrypted cartridge image (`.cci`) | **Preview**, offline |
 | Other Monster Hunter games | PSP, later PS2 | Planned, see the [roadmap](docs/10-roadmap.md) |
 
-On the PSP games, single player can be played from start to finish. 4 Ultimate plays from the launcher with the
-in-game menu, controls and volume; its progress is tracked in [the plan](docs/15-mh4u-plan.md). It is still early software: expect rough edges, and reports are
-welcome.
+It is still early software: expect rough edges, and reports are welcome.
+
+## Support MHForever
+
+If you enjoy the project and would like to support its continued development, you can leave a voluntary contribution.
+
+<p align="center">
+  <a href="https://ko-fi.com/R5H02CETBS">
+    <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support MHForever on Ko-fi">
+  </a>
+</p>
 
 ## Features
 
@@ -59,15 +69,18 @@ welcome.
 - **Resolution** up to 10 times the PSP's, **widescreen** for wide windows and screens, and an optional smoother texture filter.
 - **HD text** by default, or any `.ttf`/`.otf` font of your own.
 - **HD texture packs** made for PPSSPP (such as KHD), one per copy of the game. None is included.
-- **Projected shadows**, **HUD scale** down to 50%, and optional extras such as the analog camera, the mouse camera,
-  a fast supply box and true weapon values (Freedom Unite).
+- **Projected shadows**, **HUD scale** down to 50%, and optional extras for Freedom Unite: the analog, mouse and touch
+  cameras, hold to gather, gathering indicators, a sharpness gauge, the hunting horn's songs, a fast supply box, true weapon
+  values and more.
+- **Game wiki** (Freedom Unite): items, weapons, armor, monsters, drops and quests, read from your own copy.
 - **Online play** (Freedom Unite and Freedom) on the PSP ad hoc servers PPSSPP uses, with other copies of MHForever and
   PPSSPP players, plus private rooms with a code and friends added by code.
 - **Controllers** work out of the box (tested with a PS5 DualSense); keyboard and mouse too. Buttons can be changed in the
   launcher or the in-game menu (Esc).
 - **Windows and Linux** (64-bit), Steam Deck included: the Linux archive carries WebKitGTK, so the launcher opens on
-  SteamOS with nothing to install. It is tested on SteamOS's own system in CI, not on a Deck; reports are welcome.
-- **Android** (preview, 0.16.0): the PSP games on 64-bit ARM phones and tablets with Android 8 or newer, with touch
+  SteamOS with nothing to install. It is tested on SteamOS's own system in CI and players report it working; the
+  maintainers have no Deck.
+- **Android** (preview): the PSP games on 64-bit ARM phones and tablets with Android 8 or newer, with touch
   controls or a controller. It is tested on an emulator, not on a phone yet; reports are welcome.
 
 ## How to play
@@ -77,7 +90,8 @@ install apps when Android asks. Then add your own `.iso` in the app. On a PC:
 
 1. Download MHForever from the [Releases](../../releases) page and unzip it anywhere (on Linux, see
    [BUILDING.md](BUILDING.md#running-on-linux) for what the launcher needs).
-2. Open `MHForever.exe` (Windows) or `MHForever` (Linux) and add **your own** plain `.iso` of the game.
+2. Open `MHForever.exe` (Windows) or `MHForever` (Linux) and add **your own** plain `.iso` of the game (for
+   4 Ultimate or 4G, a decrypted `.cci` of your cartridge).
 3. The launcher checks your copy and prepares everything from it on your PC. Press **Play**.
 
 Your saves live in `Documents\MHForever\saves` on Windows and `~/.local/share/MHForever/saves` on Linux, outside the
@@ -90,8 +104,8 @@ Backspace = Select.
 
 ## What this is
 
-MHForever is not an emulator. The game's program is **statically recompiled** into native PC code, and the console's
-system services are re-implemented. The result is a normal desktop program that runs the game directly, with a modern
+MHForever is not an emulator. The game's program is **statically recompiled** into native code, and the console's
+system services are re-implemented. The result is a normal program that runs the game directly, with a modern
 launcher around it. That is what makes higher frame rates, any controller and online play practical.
 
 Developed with AI assistance.
@@ -110,7 +124,8 @@ and merged by the maintainer. See [CONTRIBUTING.md](CONTRIBUTING.md).
 | [Multiplayer](docs/08-multiplayer.md) | [Private rooms and friends](docs/14-rooms-and-friends.md) |
 | [Roadmap](docs/10-roadmap.md) | [4 Ultimate (3DS)](docs/15-mh4u-plan.md) |
 | [Game wiki](docs/17-wiki.md) | [Freedom 2 module](docs/18-mhf2-module.md) |
-| [Android](docs/19-android.md) | [Extended halls](docs/20-extended-halls.md) |
+| [Android](docs/19-android.md) | [Portable 3rd module](docs/20-mhp3-module.md) |
+| [Extended halls](docs/20-extended-halls.md) | |
 
 ## Special thanks
 
@@ -122,11 +137,22 @@ and merged by the maintainer. See [CONTRIBUTING.md](CONTRIBUTING.md).
   (#20).
 - **[ibonplix](https://github.com/ibonplix)**, for the first texture pack support (pull request #39): the PPSSPP quick hash, the
   KTX2 decoding and the launcher setting that the HD textures are built on; and for the projected shadows (#90), tuned zone
-  by zone across the maps.
+  by zone across the maps (#195).
 - **[Pablo1517](https://github.com/Pablo1517)**, for the hunting horn songs card (pull request #49), the true weapon values
   (#44), keeping the volumes changed in the in-game menu (#45), the fast supply box (#59), browsing the smithy with its
   panels open (#60, with the recompiler's instruction patches) and its improved layout (#62), and the analog camera (#68,
   with the recompiler's call patches), and for the generated region data the game's host reads the region maps through.
+- **[LeWonkie](https://github.com/LeWonkie)**, for dozens of pull requests that made MHForever steadier and faster: the
+  online play (#196, #198, #203), saving (#197), invitations and privacy in the launcher (#181), the frame pacing
+  measurement (#170, #194) and a long run of performance work.
+- **[Skadi92](https://github.com/Skadi92)**, for the game wiki (pull request #220), the sharpness gauge (#222) and hold to
+  gather (#226).
+- **[Yusepp](https://github.com/Yusepp)**, for the gathering assistance: the indicators and the automatic tools (pull
+  request #126).
+- **[renan-me86](https://github.com/renan-me86)**, for the texture filters and SMAA (pull request #168) and the SteamGridDB
+  artwork (#217).
+- **[020KIKI](https://github.com/020KIKI)**, for the launcher's scenery, covers and banners (pull requests #147, #183 and
+  #190).
 - **[SilverJolteon](https://github.com/SilverJolteon/FreedomDX)**, whose Freedom DX patch for Freedom (options, event quests, fixes) MHForever
   runs as its own copy of the game: the player patches their own European, North American or Japanese image with Freedom DX's xdelta and chooses its
   FDXDAT folder in Game settings. Nothing of Freedom DX is included.

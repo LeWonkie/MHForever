@@ -44,15 +44,25 @@ struct CatalogEntry {
     const char *edition_name = "";
     // The console the game was made for (game.toml): "psp" (a disc image, an executable the installer prepares) or "3ds"
     // (a cartridge image the runtime reads in place, and the title's recompiled code as a library). `program_id` is a
-    // 3DS title's id, as hex digits (region.toml).
+    // 3DS title's id, as hex digits (region.toml), or the program a PSP edition shares with another one (mhp3-jp).
     const char *platform = "psp";
     const char *program_id = "";
     std::uint32_t steamgriddb_id = 0;          // optional numeric SteamGridDB game id (region.toml override or game.toml)
     std::uint32_t steamgriddb_fallback_id = 0; // parent game.toml SteamGridDB id when region.toml overrides steamgriddb_id
     const char *artwork_language = "en";       // preferred SteamGridDB artwork language ("en", "ja", ...) from region.toml
+    // A fan translation that changes only the disc's data (Portable 3rd's): the image is this edition when the
+    // `release_bytes_size` bytes of `marker_file` at `release_bytes_offset` are not the release's, whose SHA-1 is
+    // `release_bytes_sha1`. Any version of any translation changes them.
+    std::uint64_t release_bytes_offset = 0;
+    std::uint64_t release_bytes_size = 0;
+    const char *release_bytes_sha1 = "";
+    const char *saves_disc_id = ""; // the copy whose saves this edition uses, as the PSP does; "": its own
 };
 
 const std::vector<CatalogEntry> &catalog();
+
+// The name of the folder a copy keeps its saves in: its disc id, or the release's for a translation of it.
+std::string saves_id(const std::string &disc_id);
 
 struct Progress {
     std::function<void(const char *phase, double fraction)> report;
@@ -138,6 +148,7 @@ public:
 
     // Everything needed to start the game, or why it can't start.
     struct LaunchPlan {
+        std::string disc_id; // the copy it starts (plan_launch)
         std::filesystem::path program;
         std::vector<std::string> args;
         std::filesystem::path cwd;
@@ -158,7 +169,8 @@ public:
     static constexpr int kWikiSchema = 10;
     // True when `file` exists and has the layout this launcher reads.
     static bool wiki_current(const std::filesystem::path &file);
-    void record_session(std::int64_t seconds);
+    // Counts a session of that copy (Home's Activity), and in the total of every game.
+    void record_session(const std::string &disc_id, std::int64_t seconds);
 
     Json identity_backup();
     [[nodiscard]] const std::filesystem::path &base_dir() const { return base_; }
@@ -199,6 +211,15 @@ public:
     // hidden folder first: the pack in use stays until the copy is complete, and the copy before is kept in
     // textures/.backup/<time>. `progress` gets the share done and the file being copied, and stops the copy by returning false.
     bool install_texture_pack(const std::string &disc_id, const std::filesystem::path &folder,
+                              const std::function<bool(double, const std::string &)> &progress, std::string &error);
+    // The same for a pack that is not read by path: the folder an Android player chose. `copy` writes the file at an index
+    // of `files` to a path, from `threads` threads at once.
+    struct PackFile {
+        std::string path; // in the pack, with '/'
+        std::uintmax_t size = 0;
+    };
+    using PackCopy = std::function<bool(std::size_t file, const std::filesystem::path &to, std::string &error)>;
+    bool install_texture_pack(const std::string &disc_id, const std::vector<PackFile> &files, const PackCopy &copy, unsigned threads,
                               const std::function<bool(double, const std::string &)> &progress, std::string &error);
     [[nodiscard]] std::filesystem::path installed_texture_pack(const std::string &disc_id) const;
 
