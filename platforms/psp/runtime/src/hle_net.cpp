@@ -242,15 +242,6 @@ bool NetState::hub_take(const adhoc::Mac &source, const std::uint8_t *data, std:
         it->second.has_target = std::any_of(it->second.target.begin(), it->second.target.end(), [](std::uint8_t b) { return b != 0; });
     }
     it->second.seats.clear();
-    it->second.peek.clear();
-    if (length >= 41) { // the hosts its open board lists
-        const std::size_t n = std::min<std::size_t>(data[40], adhoc::hub::kMaxSeats);
-        for (std::size_t i = 0; i < n && length >= 41 + 6 * (i + 1); ++i) {
-            adhoc::Mac m{};
-            std::copy(data + 41 + 6 * i, data + 47 + 6 * i, m.begin());
-            it->second.peek.push_back(m);
-        }
-    }
     if (length >= 22) { // a host's seats
         const std::size_t n = std::min<std::size_t>(data[21], adhoc::hub::kMaxSeats);
         for (std::size_t i = 0; i < n && length >= 22 + 6 * (i + 1); ++i) {
@@ -311,7 +302,7 @@ void NetState::hub_update(std::uint64_t now_us) {
     }
     if (now_us - hub_last_said_us >= kHubSayEvery) {
         hub_last_said_us = now_us;
-        std::vector<std::uint8_t> m(41 + 6 * adhoc::hub::kMaxSeats, 0);
+        std::vector<std::uint8_t> m(22 + 6 * adhoc::hub::kMaxSeats, 0);
         std::copy(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), m.begin());
         m[4] = kHubSeniority;
         m[5] = 1;
@@ -322,9 +313,6 @@ void NetState::hub_update(std::uint64_t now_us) {
         if (hub_has_target) std::copy(hub_target.begin(), hub_target.end(), m.begin() + 14);
         m[21] = static_cast<std::uint8_t>(hub_seats.size());
         for (std::size_t i = 0; i < hub_seats.size(); ++i) std::copy(hub_seats[i].begin(), hub_seats[i].end(), m.begin() + 22 + 6 * i);
-        const std::size_t peeks = std::min(hub_peek.size(), adhoc::hub::kMaxSeats);
-        m[40] = static_cast<std::uint8_t>(peeks);
-        for (std::size_t i = 0; i < peeks; ++i) std::copy(hub_peek[i].begin(), hub_peek[i].end(), m.begin() + 41 + 6 * i);
         if (host_outbox.size() >= 64) host_outbox.erase(host_outbox.begin());
         host_outbox.push_back({std::move(m), std::nullopt});
     }
@@ -358,20 +346,6 @@ void NetState::hub_update(std::uint64_t now_us) {
                              (host->second.quest_flags & Runtime::kAdhocHubHosting) != 0;
         shown = adhoc::hub::shown(mac, hosting, hub_seats, hub_has_target ? &hub_target : nullptr,
                                   host_ok ? &host->second.seats : nullptr);
-        // An open board: this player's game sees the hosts it lists, and a host sees the players whose open board lists
-        // it (oldest first, while it has room after its party), so that it can answer when they pick its quest.
-        for (const adhoc::Mac &m : hub_peek) {
-            if (shown.size() >= visible_peers) break;
-            if (member(m) && std::find(shown.begin(), shown.end(), m) == shown.end()) shown.push_back(m);
-        }
-        if (hosting) {
-            for (const auto &entry : ranked) {
-                if (shown.size() >= visible_peers) break;
-                const auto it = hub_peers.find(entry.second);
-                if (it == hub_peers.end() || std::find(it->second.peek.begin(), it->second.peek.end(), mac) == it->second.peek.end()) continue;
-                if (std::find(shown.begin(), shown.end(), entry.second) == shown.end()) shown.push_back(entry.second);
-            }
-        }
     } else {
         hub_seats.clear();
     }
@@ -621,14 +595,6 @@ void Runtime::set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint
     s.hub_quest_flags = flags;
     s.hub_has_target = target != nullptr;
     if (target != nullptr) s.hub_target = *target;
-}
-
-void Runtime::set_adhoc_hub_peek(const std::vector<std::array<std::uint8_t, 6>> &hosts) { hle::net_state(*this).hub_peek = hosts; }
-
-void Runtime::give_adhoc_datagram(const std::array<std::uint8_t, 6> &source, std::vector<std::uint8_t> datagram) {
-    auto &inbox = hle::net_state(*this).game_inbox;
-    if (inbox.size() >= 32) inbox.erase(inbox.begin());
-    inbox.emplace_back(source, std::move(datagram));
 }
 
 void Runtime::set_adhoc_send_observer(AdhocSendObserver observer) { hle::net_state(*this).send_observer = observer; }

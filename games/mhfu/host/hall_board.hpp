@@ -8,6 +8,14 @@ namespace hall {
 // the payload size in network byte order. Joining (66/03) stays separate.
 struct Board {
     static constexpr std::size_t rows = 3;
+    struct Page { std::size_t first, last, next; };
+    static Page page(std::size_t count, std::size_t requested) {
+        if (!count) return {};
+        const auto pages = 1 + (count - 1) / rows;
+        const auto current = requested % pages;
+        const auto start = current * rows;
+        return {start, start + std::min(rows, count - start), (current + 1) % pages};
+    }
     enum class Message { none, list, listing, details, party };
     static Message classify(std::span<const std::uint8_t> d, const Mac &source, const Mac &local) {
         if (d.size() < 24 || d[4] != 1 || d[6] != 0x66 || 24u + 256u * d[8] + d[9] != d.size()) return Message::none;

@@ -77,7 +77,6 @@ struct NetState {
         bool has_target = false;      // asks for that host's quest (picked it at the board, or joined it)
         adhoc::Mac target{};
         std::vector<adhoc::Mac> seats; // a host's: the players it gave a seat (adhoc_hub_seats.hpp)
-        std::vector<adhoc::Mac> peek;  // the hosts whose quests its open board lists (Runtime::set_adhoc_hub_peek)
     };
     std::map<adhoc::Mac, HubPeer> hub_peers;
     std::uint64_t hub_joined_us = 0, hub_last_said_us = 0;
@@ -87,8 +86,6 @@ struct NetState {
     bool hub_has_target = false;
     adhoc::Mac hub_target{};
     std::vector<adhoc::Mac> hub_seats; // this player's, while it hosts
-    std::vector<adhoc::Mac> hub_peek;  // Runtime::set_adhoc_hub_peek
-    std::vector<std::pair<adhoc::Mac, std::vector<std::uint8_t>>> game_inbox; // Runtime::give_adhoc_datagram
     std::string hub_last_log;
     void hub_update(std::uint64_t now_us);
     // A seniority message: taken here, never given to the game nor to the game program.

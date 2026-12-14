@@ -341,7 +341,7 @@ std::uint32_t clone_slot() {
 std::uint32_t g_clone_block = 0;
 constexpr std::uint32_t kFigurantSlot = 5;
 bool g_hall_hub = false;          // --hall-hub: players beyond the game's 3 others are shown as figurants
-bool g_free_board = false;
+bool g_departure_lab = false;
 bool g_hub_set_up = false; // the hub was set up at start: g_hall_hub then follows the hall joined (Runtime::adhoc_hub_on)
 std::uint32_t g_figurant_entry = 0; // a peer entry (0xC8 bytes) the figurant's arrival reads, in the user partition
 // Each player slot also has 0x1A800 bytes of VRAM (ObjManager::getPlayerFixVram: base + slot * 0x1A800), which the lobby
@@ -465,41 +465,38 @@ std::int32_t g_bay_owner = -1;                             // the pool index slo
 std::vector<std::uint8_t> g_own_appearance;
 std::uint32_t figurant_entry(const Figurant &f) { return g_figurant_entry + f.index * kFigurantEntrySize; }
 
-// --hall-hub quests, carried by MHForever. The game sees only the players of this player's party (the runtime's
-// hub_update, adhoc_hub_seats.hpp): a quest's host gives seats to the players asking to join it, and the rest of the
-// hall are figurants. A host says its quest to the whole hall ('Q' every 2 s, with the game's 66/06 "quest posted",
-// which holds the quest). The board asks the players the game sees (66/01) and each host answers with the same data
-// (66/02). The game only takes quests from players it sees: Square at the board makes up to 3 hosts and this player
-// see each other (Runtime::set_adhoc_hub_peek; no seat is taken), each opening the next 3, until the board is closed:
-// picking a quest is a conversation with its host. The board is also given, for each host heard, its 66/06 turned
-// into an answer (Runtime::give_adhoc_datagram), for hosts that do not see it (yet). Joining one (66/03) asks its host for a seat: once given, the
-// two see each other and the game's join goes through (it repeats it). Without a seat within kSeatWaitFor, the
-// request is given up.
+// MHFX Q advertises each host. MHFX B relays the board's list and detail
+// queries. Only an explicit signup makes the host give a native quest seat.
 constexpr std::uint8_t kMessageQuest = 'Q';
 constexpr std::uint64_t kQuestHeardFor = 6'000'000;
 struct HallQuest {
     std::array<std::uint8_t, 6> host{};
     std::uint64_t last_heard_us = 0;
-    std::vector<std::uint8_t> posted; // its game's 66/06
 };
 std::vector<HallQuest> g_hall_quests;     // of other players, heard lately
 std::vector<std::uint8_t> g_quest_posted; // this player's game's 66/06, while it hosts
 constexpr std::uint64_t kSeatWaitFor = 10'000'000;
 std::uint64_t g_board_seen_us = 0; // when the board's guide ("Check Quest Board") was last drawn
-bool g_board_open = false;         // Square at the board: its menu is open, the hosts peeked at
-std::size_t g_board_page = 0;      // which 3 hosts the next opening peeks at
+bool g_board_open = false;         // Square at the board opens the menu
+std::size_t g_board_page = 0;      // page to show on the next opening
 std::vector<hall::Mac> g_board_hosts;
-void board_peek(Runtime &rt, bool open) {
-    std::vector<std::array<std::uint8_t, 6>> hosts;
+struct BoardPacket {
+    hall::Mac source;
+    std::uint64_t time;
+    std::vector<std::uint8_t> bytes;
+};
+std::vector<BoardPacket> g_board_pending;
+
+void set_board_open(bool open) {
+    if (!open) g_board_pending.clear();
+    g_board_hosts.clear();
     if (open && !g_hall_quests.empty()) {
-        const std::size_t n = g_hall_quests.size(), start = (g_board_page * 3) % n;
-        for (std::size_t k = 0; k < std::min<std::size_t>(3, n); ++k) hosts.push_back(g_hall_quests[(start + k) % n].host);
-        ++g_board_page;
+        const auto page = hall::Board::page(g_hall_quests.size(), g_board_page);
+        for (std::size_t i = page.first; i < page.last; ++i) g_board_hosts.push_back(g_hall_quests[i].host);
+        g_board_page = page.next;
     }
     g_board_open = open;
-    if (g_free_board) g_board_hosts = hosts;
-    else rt.set_adhoc_hub_peek(hosts);
-    hub_log("[hub] quest board %s: %zu host(s) on page\n", open ? "opened" : "closed", hosts.size());
+    hub_log("[hub] quest board %s: %zu host(s) on page\n", open ? "opened" : "closed", g_board_hosts.size());
 }
 bool g_quest_hosting = false, g_quest_in_party = false;
 bool g_quest_has_target = false;
@@ -536,7 +533,8 @@ void quest_forget(Runtime &rt) {
     g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
     g_quest_posted.clear();
     g_hall_quests.clear();
-    if (g_board_open) board_peek(rt, false);
+    g_board_page = 0;
+    if (g_board_open) set_board_open(false);
     g_board_seen_us = 0;
     quest_state_changed(rt);
 }
@@ -547,12 +545,6 @@ bool board_host(const hall::Mac &mac) {
            std::any_of(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &q) { return q.host == mac; });
 }
 std::vector<std::uint8_t> hub_message(std::uint8_t type, std::size_t size);
-struct BoardPacket {
-    hall::Mac source;
-    std::uint64_t time;
-    std::vector<std::uint8_t> bytes;
-};
-std::vector<BoardPacket> g_board_pending;
 
 bool board_incoming(Runtime &rt, const hall::Mac &source, std::span<const std::uint8_t> d) {
     if (!region::mh_hall_local_mac || !rt.adhoc_peer_hidden(source)) return false;
@@ -569,7 +561,7 @@ bool board_incoming(Runtime &rt, const hall::Mac &source, std::span<const std::u
 // Only the board's detail and sign-up calls may resolve an advertised
 // host outside the four native entries. Never change the peer table.
 void on_board_host(Runtime &rt, Context &ctx) {
-    if (!ctx.gpr[2] || !g_board_open || !hub_in_lobby(rt)) return;
+    if (!g_hall_hub || !ctx.gpr[2] || !g_board_open || !hub_in_lobby(rt)) return;
     auto &m = rt.memory();
     const auto caller = m.load32(ctx.gpr[29] + 0xC);
     if (caller != 0x088B3EC4 && caller != 0x088B3B2C && caller != 0x088B3D7C) return;
@@ -609,11 +601,11 @@ void on_board_poll(Runtime &rt, Context &ctx) {
 void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &destination, std::span<const std::uint8_t> datagram) {
     if (g_hall_hub && datagram.size() >= 24) {
         const std::uint8_t family = datagram[6], sub = datagram[7], version = datagram[5];
-        if (g_free_board && family == 0x66 && hub_in_lobby(rt)) {
+        if (family == 0x66 && hub_in_lobby(rt)) {
             if (sub == 1) {
                 // A native query can run before the next draw observes Square.
                 const bool near_board = g_board_seen_us && rt.now_us() - g_board_seen_us < 500'000;
-                if (!g_board_open && !g_quest_hosting && near_board) board_peek(rt, true);
+                if (!g_board_open && !g_quest_hosting && near_board) set_board_open(true);
                 if (g_board_open) {
                     for (const auto &host : g_board_hosts)
                         if (board_host(host) && rt.adhoc_peer_hidden(host)) send_board(rt, host, datagram);
@@ -645,19 +637,6 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             g_quest_posted.clear();
             quest_state_changed(rt);
             hub_log("[hub] quest cancelled\n");
-        } else if (!g_free_board && family == 0x66 && sub == 0x01) { // the board asks for quests: the hosts the game does not see answer too
-            std::array<std::uint8_t, 6> self{};
-            if (region::mh_hall_local_mac) rt.memory().copy_out(*region::mh_hall_local_mac, self);
-            std::size_t given = 0;
-            for (const HallQuest &q : g_hall_quests) {
-                if (q.posted.size() < 24 || (g_quest_in_party && q.host == g_quest_target)) continue; // its own host answers
-                std::vector<std::uint8_t> answer = q.posted;
-                answer[7] = 0x02;                                     // 66/06 "posted" -> 66/02 "the quest asked for"
-                std::copy(self.begin(), self.end(), answer.begin() + 14); // to this player
-                rt.give_adhoc_datagram(q.host, std::move(answer));
-                ++given;
-            }
-            if (given != 0) hub_log("[hub] quest board: %zu quest(s) of the hall given to it\n", given);
         } else if (family == 0x66 && sub == 0x03 && version == 1) { // asked to join a quest: its host's
             // The game sends it to all; its header says whom to (bytes 14..19, as in its replies).
             std::array<std::uint8_t, 6> host = destination;
@@ -713,7 +692,7 @@ bool hub_in_lobby(Runtime &rt) {
         left_hall = true;
         g_board_pending.clear();
         g_hall_quests.clear();
-        if (g_board_open) board_peek(rt, false);
+        if (g_board_open) set_board_open(false);
     } else if (left_hall) {
         left_hall = false;
         if (g_quest_hosting || g_quest_in_party || g_quest_has_target) {
@@ -736,12 +715,11 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
     if (message.size() >= 8 && message[4] == kMessageQuest) {
         auto q = std::find_if(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &h) { return h.host == source; });
         if (q == g_hall_quests.end()) {
-            g_hall_quests.push_back({source, 0, {}});
+            g_hall_quests.push_back({source, 0});
             q = std::prev(g_hall_quests.end());
             hub_log("[hub] quest heard from %s\n", mac_text(source).c_str());
         }
         q->last_heard_us = rt.now_us();
-        q->posted.assign(message.begin() + 8, message.end());
         return;
     }
     if (!rt.adhoc_peer_hidden(source)) return; // a player the game shows: the game has its own data
@@ -931,7 +909,7 @@ void hub_frame(Runtime &rt, Context &ctx) {
         std::memcpy(here, p.data() + 8, 12);
         if (g_board_open) {
             const float dx = here[0] - g_board_opened_at[0], dz = here[2] - g_board_opened_at[2];
-            if (dx * dx + dz * dz > 60.0f * 60.0f) board_peek(rt, false);
+            if (dx * dx + dz * dz > 60.0f * 60.0f) set_board_open(false);
         } else {
             std::copy(here, here + 3, g_board_opened_at.begin());
         }
@@ -961,9 +939,9 @@ void hub_frame(Runtime &rt, Context &ctx) {
     constexpr std::uint32_t kSquare = 0x8000;
     if (!g_board_open && !g_quest_hosting && g_board_seen_us != 0 && now - g_board_seen_us < 300'000 && region::mh_pad_pressed &&
         (m.load32(*region::mh_pad_pressed) & kSquare) != 0) {
-        board_peek(rt, true);
+        set_board_open(true);
     } else if (g_board_open && now - g_board_seen_us > 300'000'000) {
-        board_peek(rt, false);
+        set_board_open(false);
     }
     // Asked to join a quest and given no seat (its host's party is full): the request is given up.
     if (g_quest_in_party && g_quest_has_target && rt.adhoc_peer_hidden(g_quest_target) && now - g_quest_target_since_us > kSeatWaitFor) {
@@ -1846,7 +1824,7 @@ std::uint32_t find_peer(psprecomp::GuestMemory &m, const std::array<std::uint8_t
 
 void on_adhoc_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std::span<const std::uint8_t> message) {
     if constexpr (kHallAppearanceMapped) {
-        if (g_hall_hub && g_free_board && message.size() >= 8 && message[4] == 'B') {
+        if (g_hall_hub && message.size() >= 8 && message[4] == 'B') {
             const auto now = rt.now_us();
             std::erase_if(g_board_pending, [&](const BoardPacket &p) { return now - p.time > 1'000'000; });
             if (message[5] == 1 && hub_in_lobby(rt) && g_board_pending.size() < 32 && board_incoming(rt, source, message.subspan(8))) {
@@ -2150,7 +2128,7 @@ void on_hall_guide_text(Runtime &rt, Context &ctx) {
         const std::uint32_t texts = gm.load32(*region::mh_text_manager_ptr);
         if (texts != 0 && ctx.gpr[17] == meal_call(rt, ctx, *region::mh_text_get, texts, gm.load16(*region::mh_guide_quest_board_text))) {
             const std::uint64_t now = rt.now_us();
-            if (g_board_open && now - g_board_seen_us > 500'000) board_peek(rt, false);
+            if (g_board_open && now - g_board_seen_us > 500'000) set_board_open(false);
             g_board_seen_us = now;
         }
     }
@@ -3162,7 +3140,7 @@ int main(int argc, char **argv) {
         else if (a == "--hall-change-equipment") hall_change_equipment = true; // research, off by default
         else if (a == "--hall-hub") hall_change_equipment = g_hall_hub = true; // research: a 5th player as a figurant
         else if (a == "--hall-felyne-meal") hall_felyne_meal = true;           // research, off by default
-        else if (a == "--hall-no-group") extended_halls = g_free_board = true;
+        else if (a == "--hall-no-group") extended_halls = g_departure_lab = true;
         else if (a == "--extended-halls") extended_halls = true;               // off by default
         else if (a == "--smithy-browse") smithy_browse = true; // enhancement, off by default
         else if (a == "--smithy-layout") smithy_layout = true; // enhancement, off by default; needs --smithy-browse
@@ -3245,7 +3223,7 @@ int main(int argc, char **argv) {
     // goes back to the normal halls and returns, from the next hall entered on.
     if (extended_halls) {
         g_hall_hub = hall_change_equipment = true;
-        if (options.adhoc_room.empty()) options.adhoc_room = g_free_board ? "NGHALL01" : hall::kExtendedHallsRoom;
+        if (options.adhoc_room.empty()) options.adhoc_room = g_departure_lab ? "NGHALL01" : hall::kExtendedHallsRoom;
     }
     g_hub_set_up = g_hall_hub;
     const std::string hub_room = options.adhoc_room; // --hall-hub alone: the halls it starts in
@@ -3307,10 +3285,8 @@ int main(int argc, char **argv) {
                 runtime.register_hook("mh_hall_card_wait", &on_card_wait);
                 runtime.set_adhoc_visible_peers(3);
                 runtime.set_adhoc_hub_room(hub_room);
-                if (g_free_board) {
-                    runtime.register_hook("mh_hall_board_poll", &on_board_poll);
-                    runtime.register_hook("mh_hall_board_host", &on_board_host);
-                }
+                runtime.register_hook("mh_hall_board_poll", &on_board_poll);
+                runtime.register_hook("mh_hall_board_host", &on_board_host);
                 runtime.set_adhoc_send_observer(&on_game_datagram_sent);
             }
             if constexpr (kHallAppearanceMapped) {

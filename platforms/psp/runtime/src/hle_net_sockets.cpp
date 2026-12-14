@@ -233,18 +233,6 @@ void PdpRecv(Runtime &rt, Context &ctx) {
     const std::int32_t room = static_cast<std::int32_t>(rt.memory().load32(length_address));
     if (room < 0) return ret(ctx, se::kInvalidArg);
     if (id == s.host_socket) flush_host_outbox(s);
-    if (id == s.host_socket && !s.game_inbox.empty()) { // Runtime::give_adhoc_datagram
-        auto &[source, data] = s.game_inbox.front();
-        const auto size = static_cast<std::uint32_t>(data.size());
-        rt.memory().store32(length_address, size);
-        if (size > static_cast<std::uint32_t>(room)) return ret(ctx, se::kNotEnoughSpace);
-        write_mac(rt, mac_address, source);
-        rt.memory().store16(port_address, s.host_port);
-        if (size != 0) rt.memory().copy_in(buffer_address, std::span<const std::uint8_t>(data.data(), size));
-        s.game_inbox.erase(s.game_inbox.begin());
-        NET_TRACE("sceNetAdhocPdpRecv(%d): %u bytes given (a hall player's)", id, size);
-        return ret(ctx, 0);
-    }
     std::vector<std::uint8_t> buffer(std::min<std::size_t>(static_cast<std::size_t>(room), kPdpMax));
     std::uint32_t length = static_cast<std::uint32_t>(buffer.size());
     ad::Mac source{};

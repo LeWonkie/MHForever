@@ -238,13 +238,6 @@ public:
     // (adhoc_hub_seats.hpp).
     static constexpr std::uint8_t kAdhocHubHosting = 1, kAdhocHubInParty = 2;
     void set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target);
-    // --hall-hub: the hosts whose quests this player's open board lists (main.cpp): its game sees them, and they see
-    // it while they have room after their party (said to the hall with its seniority), so that they can answer when
-    // it picks their quest. No seat is taken. Up to the visible count with its party's players.
-    void set_adhoc_hub_peek(const std::vector<std::array<std::uint8_t, 6>> &hosts);
-    // --hall-hub: gives the game, at its next receive on its own socket, `datagram` as if `source` (a player of the hall
-    // it may not see) sent it. The quest board's answers of hosts the game does not see (main.cpp).
-    void give_adhoc_datagram(const std::array<std::uint8_t, 6> &source, std::vector<std::uint8_t> datagram);
     [[nodiscard]] std::string adhoc_server();
     [[nodiscard]] bool adhoc_server_pending();
     // Prints the PSP threads and what they wait for to stderr (debugging hangs).
