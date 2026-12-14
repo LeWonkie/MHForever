@@ -21,6 +21,20 @@ its own, and more games of the series are planned.
 Website: **https://mango77x.github.io/MHForever-site/** · Discord: **https://discord.gg/6xrxY2buDf** (bring your own
 copy of the game; no piracy talk) · Bugs: [issues](https://github.com/Mango77x/MHForever/issues)
 
+## Extended Gathering Hall research branch
+
+This branch builds on v0.16.0 for Freedom Unite Europe (ULES01213 v1.01).
+Use the same build and options on every client, with disposable copies of your saves.
+
+- `--extended-halls` uses Dexter's extended room and host-assigned quest seats.
+- `--hall-no-group` uses those seats and relays board queries and details without adding the
+  browser to the host's game peer list. This option starts in the separate room `NGHA1101`
+  unless you specify a private room. Close and reopen the board to see another page.
+- Add `--hall-felyne-meal` for meals at the hall table.
+
+The 0031 comparison build is pinned to `6227eb7`.
+See the [Windows test guide and patch history](https://github.com/Skadi92/mhfu-remake-tools/tree/hall-no-group-integration/work/extended-gathering-hall/mhforever).
+
 ## Supported games
 
 | Game | Release | Status |
