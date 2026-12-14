@@ -503,6 +503,9 @@ void board_peek(Runtime &rt, bool open) {
 }
 bool g_quest_hosting = false, g_quest_in_party = false;
 bool g_quest_has_target = false;
+// During the native departure handshake the visitor's lobby row enters state 5
+// before its last acknowledgements reach the host.
+bool g_quest_departing = false;
 std::array<std::uint8_t, 6> g_quest_target{};
 std::uint64_t g_quest_target_since_us = 0;
 
@@ -529,6 +532,7 @@ void quest_state_changed(Runtime &rt) {
     rt.set_adhoc_hub_quest(flags, g_quest_has_target ? &g_quest_target : nullptr);
 }
 void quest_forget(Runtime &rt) {
+    g_quest_departing = false;
     g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
     g_quest_posted.clear();
     g_hall_quests.clear();
@@ -620,12 +624,23 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
                 if (rt.adhoc_peer_hidden(peer)) send_board(rt, peer, datagram);
             }
         }
+        if (family == 0x67 && version == 16) {
+            if (g_quest_hosting && sub == 6 && datagram.size() == 25) {
+                g_quest_departing = datagram[24] == 2; // native host commits or rolls back departure
+            } else if (g_quest_in_party && !g_quest_hosting && sub == 3 && datagram.size() == 24 &&
+                       std::equal(g_quest_target.begin(), g_quest_target.end(), datagram.begin() + 14)) {
+                if (!g_quest_departing) hub_log("[hub] keeping quest seats through the departure handshake\n");
+                g_quest_departing = true;
+            }
+        }
         if (family == 0x66 && sub == 0x06) { // the quest is posted
+            g_quest_departing = false;
             g_quest_hosting = true;
             g_quest_posted.assign(datagram.begin(), datagram.end());
             quest_state_changed(rt);
             hub_log("[hub] quest posted\n");
         } else if (family == 0x65 && sub == 0x07) { // a contract cancelled
+            g_quest_departing = false;
             g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
             g_quest_posted.clear();
             quest_state_changed(rt);
@@ -904,7 +919,7 @@ void hub_frame(Runtime &rt, Context &ctx) {
         // Back in the hall without a quest (left, cancelled or played): out of its party too.
         static bool had_quest = false;
         const bool has_quest = p[30] == 3 || p[30] == 4;
-        if (had_quest && !has_quest && (g_quest_hosting || g_quest_in_party)) {
+        if (had_quest && !has_quest && !g_quest_departing && (g_quest_hosting || g_quest_in_party)) {
             g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
             g_quest_posted.clear();
             quest_state_changed(rt);
