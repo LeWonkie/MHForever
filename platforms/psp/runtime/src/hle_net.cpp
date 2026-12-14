@@ -300,22 +300,7 @@ void NetState::hub_update(std::uint64_t now_us) {
         const std::uint64_t in_group = now_us - hub_joined_us;
         hub_settled = (heard_all && in_group >= kHubSettleAfter) || in_group >= kHubSettleAtLatest;
     }
-    if (now_us - hub_last_said_us >= kHubSayEvery) {
-        hub_last_said_us = now_us;
-        std::vector<std::uint8_t> m(22 + 6 * adhoc::hub::kMaxSeats, 0);
-        std::copy(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), m.begin());
-        m[4] = kHubSeniority;
-        m[5] = 1;
-        const auto seniority_ms = static_cast<std::uint32_t>((now_us - hub_joined_us) / 1000u);
-        std::memcpy(m.data() + 8, &seniority_ms, 4);
-        m[12] = hub_settled ? 1 : 0;
-        m[13] = hub_quest_flags;
-        if (hub_has_target) std::copy(hub_target.begin(), hub_target.end(), m.begin() + 14);
-        m[21] = static_cast<std::uint8_t>(hub_seats.size());
-        for (std::size_t i = 0; i < hub_seats.size(); ++i) std::copy(hub_seats[i].begin(), hub_seats[i].end(), m.begin() + 22 + 6 * i);
-        if (host_outbox.size() >= 64) host_outbox.erase(host_outbox.begin());
-        host_outbox.push_back({std::move(m), std::nullopt});
-    }
+    const auto previous_seats = hub_seats;
     // The ranking: this player and the settled players it heard, oldest first.
     std::vector<std::pair<std::uint64_t, adhoc::Mac>> ranked;
     std::vector<adhoc::Mac> shown;
@@ -348,6 +333,22 @@ void NetState::hub_update(std::uint64_t now_us) {
                                   host_ok ? &host->second.seats : nullptr);
     } else {
         hub_seats.clear();
+    }
+    if (hub_seats != previous_seats || !hub_last_said_us || now_us - hub_last_said_us >= kHubSayEvery) {
+        hub_last_said_us = now_us;
+        std::vector<std::uint8_t> m(22 + 6 * adhoc::hub::kMaxSeats, 0);
+        std::copy(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), m.begin());
+        m[4] = kHubSeniority;
+        m[5] = 1;
+        const auto seniority_ms = static_cast<std::uint32_t>((now_us - hub_joined_us) / 1000u);
+        std::memcpy(m.data() + 8, &seniority_ms, 4);
+        m[12] = hub_settled ? 1 : 0;
+        m[13] = hub_quest_flags;
+        if (hub_has_target) std::copy(hub_target.begin(), hub_target.end(), m.begin() + 14);
+        m[21] = static_cast<std::uint8_t>(hub_seats.size());
+        for (std::size_t i = 0; i < hub_seats.size(); ++i) std::copy(hub_seats[i].begin(), hub_seats[i].end(), m.begin() + 22 + 6 * i);
+        if (host_outbox.size() >= 64) host_outbox.erase(host_outbox.begin());
+        host_outbox.push_back({std::move(m), std::nullopt});
     }
     hub_shown = shown;
     std::string line = "me " + hub_mac_text(mac) + (hub_settled ? "" : " (settling)") + ", server list (" +
@@ -592,9 +593,15 @@ bool Runtime::adhoc_hub_on() { return hle::net_state(*this).hub_on(); }
 
 void Runtime::set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target) {
     auto &s = hle::net_state(*this);
+    const bool changed = s.hub_quest_flags != flags || s.hub_has_target != (target != nullptr) ||
+                         (target != nullptr && s.hub_target != *target);
     s.hub_quest_flags = flags;
     s.hub_has_target = target != nullptr;
     if (target != nullptr) s.hub_target = *target;
+    if (changed) {
+        s.hub_last_said_us = 0;
+        s.hub_update(now_us());
+    }
 }
 
 std::span<const adhoc::Mac> Runtime::adhoc_hub_owned_seats() {

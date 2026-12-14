@@ -7,7 +7,7 @@ namespace hall {
 // Native ULES01213 board traffic. The 24-byte transport envelope declares
 // the payload size in network byte order. Joining (66/03) stays separate.
 struct Board {
-    static constexpr std::size_t rows = 3;
+    static constexpr std::size_t rows = 4;
     struct Page { std::size_t first, last, next; };
     static Page page(std::size_t count, std::size_t requested) {
         if (!count) return {};

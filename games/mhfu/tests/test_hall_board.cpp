@@ -4,10 +4,11 @@
 int main() {
     using hall::Board;
     using M = Board::Message;
-    const auto first = Board::page(4, 0);
-    const auto second = Board::page(4, first.next);
-    MHF_CHECK(first.first == 0 && first.last == 3 && first.next == 1);
-    MHF_CHECK(second.first == 3 && second.last == 4 && second.next == 0);
+    const auto first = Board::page(5, 0);
+    const auto second = Board::page(5, first.next);
+    MHF_CHECK(first.first == 0 && first.last == 4 && first.next == 1);
+    MHF_CHECK(second.first == 4 && second.last == 5 && second.next == 0);
+    MHF_CHECK(Board::page(4, 0).last == 4 && Board::page(4, 0).next == 0);
     MHF_CHECK(Board::page(0, 3).last == 0);
     MHF_CHECK(Board::page(1, 3).next == 0);
     const hall::Mac host{2, 0, 0, 0, 0, 1}, client{2, 0, 0, 0, 0, 2};

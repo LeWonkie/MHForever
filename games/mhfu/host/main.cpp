@@ -472,13 +472,16 @@ constexpr std::uint64_t kQuestHeardFor = 6'000'000;
 struct HallQuest {
     std::array<std::uint8_t, 6> host{};
     std::uint64_t last_heard_us = 0;
+    bool listed = true;
 };
 std::vector<HallQuest> g_hall_quests;     // of other players, heard lately
 std::vector<std::uint8_t> g_quest_posted; // this player's game's 66/06, while it hosts
 constexpr std::uint64_t kSeatWaitFor = 10'000'000;
 std::uint64_t g_board_seen_us = 0; // when the board's guide ("Check Quest Board") was last drawn
 bool g_board_open = false;         // Square at the board opens the menu
-std::size_t g_board_page = 0;      // page to show on the next opening
+std::size_t g_board_page = 0;      // page chosen with Triangle before opening
+bool g_board_guide = false;
+std::uint64_t g_quest_last_announced = 0;
 std::vector<hall::Mac> g_board_hosts;
 struct BoardPacket {
     hall::Mac source;
@@ -487,13 +490,15 @@ struct BoardPacket {
 };
 std::vector<BoardPacket> g_board_pending;
 
-void set_board_open(bool open) {
+void set_board_open(Runtime &rt, bool open) {
     if (!open) g_board_pending.clear();
     g_board_hosts.clear();
     if (open && !g_hall_quests.empty()) {
-        const auto page = hall::Board::page(g_hall_quests.size(), g_board_page);
-        for (std::size_t i = page.first; i < page.last; ++i) g_board_hosts.push_back(g_hall_quests[i].host);
-        g_board_page = page.next;
+        std::vector<hall::Mac> hosts;
+        for (const auto &q : g_hall_quests) if (q.listed && rt.now_us() - q.last_heard_us <= kQuestHeardFor) hosts.push_back(q.host);
+        std::sort(hosts.begin(), hosts.end());
+        const auto page = hall::Board::page(hosts.size(), g_board_page);
+        g_board_hosts.assign(hosts.begin() + page.first, hosts.begin() + page.last);
     }
     g_board_open = open;
     hub_log("[hub] quest board %s: %zu host(s) on page\n", open ? "opened" : "closed", g_board_hosts.size());
@@ -505,6 +510,7 @@ bool g_quest_has_target = false;
 bool g_quest_departing = false;
 std::array<std::uint8_t, 6> g_quest_target{};
 std::uint64_t g_quest_target_since_us = 0;
+bool g_quest_join_pending = false;
 
 // Departure research: track a seated hunter's readiness from MHFX P, even
 // when that hunter's native data is currently available. 67/04 records which
@@ -578,6 +584,7 @@ void quest_state_changed(Runtime &rt) {
     rt.set_adhoc_hub_quest(flags, g_quest_has_target ? &g_quest_target : nullptr);
 }
 void quest_forget(Runtime &rt) {
+    g_quest_join_pending = false;
     g_departure_members.clear();
     g_departure_committed_at.reset();
     g_quest_departing = false;
@@ -585,17 +592,37 @@ void quest_forget(Runtime &rt) {
     g_quest_posted.clear();
     g_hall_quests.clear();
     g_board_page = 0;
-    if (g_board_open) set_board_open(false);
+    if (g_board_open) set_board_open(rt, false);
     g_board_seen_us = 0;
     quest_state_changed(rt);
 }
 
 bool hub_in_lobby(Runtime &rt);
+// Native join callback. The result word at +0x10 contains the task status.
+void on_board_join_result(Runtime &rt, Context &ctx) {
+    auto &m = rt.memory();
+    if (!g_hall_hub || !g_quest_join_pending || !m.contains(ctx.gpr[4], 20)) return;
+    const auto status = m.load8(ctx.gpr[4] + 0xC);
+    const auto error = m.load16(ctx.gpr[4] + 0x10);
+    g_quest_join_pending = false;
+    hub_log("[board] native join result %u, code %04X\n", status, error);
+    if (!status || !g_quest_has_target) return;
+    g_quest_in_party = g_quest_has_target = false;
+    quest_state_changed(rt);
+}
+
 bool board_host(const hall::Mac &mac) {
     return std::find(g_board_hosts.begin(), g_board_hosts.end(), mac) != g_board_hosts.end() &&
-           std::any_of(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &q) { return q.host == mac; });
+           std::any_of(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &q) { return q.host == mac && q.listed; });
 }
 std::vector<std::uint8_t> hub_message(std::uint8_t type, std::size_t size);
+void announce_quest(Runtime &rt, bool available) {
+    auto message = hub_message(kMessageQuest, available ? g_quest_posted.size() : 0);
+    if (available) std::copy(g_quest_posted.begin(), g_quest_posted.end(), message.begin() + 8);
+    else message[6] = 1; // explicit withdrawal, so a recently closed quest leaves the board immediately
+    g_quest_last_announced = rt.now_us();
+    rt.send_adhoc_message(std::move(message));
+}
 
 bool board_incoming(Runtime &rt, const hall::Mac &source, std::span<const std::uint8_t> d) {
     if (!region::mh_hall_local_mac || !rt.adhoc_peer_hidden(source)) return false;
@@ -603,7 +630,7 @@ bool board_incoming(Runtime &rt, const hall::Mac &source, std::span<const std::u
     rt.memory().copy_out(*region::mh_hall_local_mac, local);
     using M = hall::Board::Message;
     switch (hall::Board::classify(d, source, local)) {
-    case M::list: case M::details: return g_quest_hosting;
+    case M::list: case M::details: return g_quest_hosting && !g_quest_departing;
     case M::listing: case M::party: return g_board_open && board_host(source);
     default: return false;
     }
@@ -656,7 +683,7 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             if (sub == 1) {
                 // A native query can run before the next draw observes Square.
                 const bool near_board = g_board_seen_us && rt.now_us() - g_board_seen_us < 500'000;
-                if (!g_board_open && !g_quest_hosting && near_board) set_board_open(true);
+                if (!g_board_open && !g_quest_hosting && near_board) set_board_open(rt, true);
                 if (g_board_open) {
                     for (const auto &host : g_board_hosts)
                         if (board_host(host) && rt.adhoc_peer_hidden(host)) send_board(rt, host, datagram);
@@ -674,7 +701,9 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
                 log_departure_member(rt, target);
             }
             if (g_quest_hosting && sub == 6 && datagram.size() == 25) {
-                g_quest_departing = datagram[24] == 2; // native host commits or rolls back departure
+                const bool departing = datagram[24] == 2; // native host commits or rolls back departure
+                if (g_quest_departing != departing) announce_quest(rt, !departing);
+                g_quest_departing = departing;
                 if (!g_quest_departing) g_departure_committed_at.reset();
                 else if (g_departure_lab && !g_departure_committed_at) g_departure_committed_at = rt.now_us();
             } else if (g_quest_in_party && !g_quest_hosting && sub == 3 && datagram.size() == 24 &&
@@ -689,9 +718,12 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             g_quest_departing = false;
             g_quest_hosting = true;
             g_quest_posted.assign(datagram.begin(), datagram.end());
+            announce_quest(rt, true);
             quest_state_changed(rt);
             hub_log("[hub] quest posted\n");
         } else if (family == 0x65 && sub == 0x07) { // a contract cancelled
+            if (g_quest_hosting) announce_quest(rt, false);
+            g_quest_join_pending = false;
             g_departure_members.clear();
             g_departure_committed_at.reset();
             g_quest_departing = false;
@@ -708,6 +740,7 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             if (!g_quest_has_target || g_quest_target != host) {
                 g_quest_in_party = g_quest_has_target = true;
                 g_quest_target = host;
+                g_quest_join_pending = true;
                 g_quest_target_since_us = rt.now_us();
                 quest_state_changed(rt);
                 hub_log("[hub] requested a place in the quest of %s\n", mac_text(host).c_str());
@@ -754,7 +787,7 @@ bool hub_in_lobby(Runtime &rt) {
         left_hall = true;
         g_board_pending.clear();
         g_hall_quests.clear();
-        if (g_board_open) set_board_open(false);
+        if (g_board_open) set_board_open(rt, false);
     } else if (left_hall) {
         left_hall = false;
         if (g_quest_hosting || g_quest_in_party || g_quest_has_target) {
@@ -775,6 +808,12 @@ bool hub_in_lobby(Runtime &rt) {
 void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std::span<const std::uint8_t> message) {
     if (!hub_in_lobby(rt)) return; // in a quest: figurants are only for the hall
     if (message.size() >= 8 && message[4] == kMessageQuest) {
+        if (message[5] != 1) return;
+        if (message.size() == 8 && message[6] == 1) {
+            // Keep the host heartbeat used by an enrolled guest until it expires.
+            for (auto &q : g_hall_quests) if (q.host == source) q.listed = false;
+            return;
+        }
         auto q = std::find_if(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &h) { return h.host == source; });
         if (q == g_hall_quests.end()) {
             g_hall_quests.push_back({source, 0});
@@ -782,6 +821,7 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
             hub_log("[hub] quest heard from %s\n", mac_text(source).c_str());
         }
         q->last_heard_us = rt.now_us();
+        q->listed = true;
         return;
     }
     if (g_departure_lab && g_quest_hosting && !g_departure_committed_at && message[4] == kMessagePosition &&
@@ -975,7 +1015,7 @@ void hub_frame(Runtime &rt, Context &ctx) {
         std::memcpy(here, p.data() + 8, 12);
         if (g_board_open) {
             const float dx = here[0] - g_board_opened_at[0], dz = here[2] - g_board_opened_at[2];
-            if (dx * dx + dz * dz > 60.0f * 60.0f) set_board_open(false);
+            if (dx * dx + dz * dz > 60.0f * 60.0f) set_board_open(rt, false);
         } else {
             std::copy(here, here + 3, g_board_opened_at.begin());
         }
@@ -986,14 +1026,10 @@ void hub_frame(Runtime &rt, Context &ctx) {
         std::copy(g_own_appearance.begin(), g_own_appearance.end(), a.begin() + 8);
         rt.send_adhoc_message(std::move(a));
     }
-    if (g_quest_hosting && frame % 60 == 30) {
-        std::vector<std::uint8_t> q = hub_message(kMessageQuest, g_quest_posted.size());
-        std::copy(g_quest_posted.begin(), g_quest_posted.end(), q.begin() + 8);
-        rt.send_adhoc_message(std::move(q));
-    }
     const std::uint64_t now = rt.now_us();
+    if (g_quest_hosting && !g_quest_departing && now - g_quest_last_announced >= 750'000) announce_quest(rt, true);
     std::erase_if(g_hall_quests, [&](const HallQuest &q) { return now - q.last_heard_us > kQuestHeardFor; });
-    if (g_quest_has_target) { // its host no longer says its quest: it is over
+    if (g_quest_has_target && !g_quest_departing) { // its host no longer says its quest: it is over
         const bool heard = std::any_of(g_hall_quests.begin(), g_hall_quests.end(), [](const HallQuest &q) { return q.host == g_quest_target; });
         if (!heard && now - g_quest_target_since_us > kQuestHeardFor) {
             g_quest_has_target = g_quest_in_party = false;
@@ -1005,9 +1041,9 @@ void hub_frame(Runtime &rt, Context &ctx) {
     constexpr std::uint32_t kSquare = 0x8000;
     if (!g_board_open && !g_quest_hosting && g_board_seen_us != 0 && now - g_board_seen_us < 300'000 && region::mh_pad_pressed &&
         (m.load32(*region::mh_pad_pressed) & kSquare) != 0) {
-        set_board_open(true);
+        set_board_open(rt, true);
     } else if (g_board_open && now - g_board_seen_us > 300'000'000) {
-        set_board_open(false);
+        set_board_open(rt, false);
     }
     // Asked to join a quest and given no seat (its host's party is full): the request is given up.
     if (g_quest_in_party && g_quest_has_target && rt.adhoc_peer_hidden(g_quest_target) && now - g_quest_target_since_us > kSeatWaitFor) {
@@ -2189,13 +2225,25 @@ void on_format(Runtime &rt, Context &ctx) {
 // Research (MHF_HUB_TRACE): the guide's text each time it changes, and which guide text id gives it.
 void on_hall_guide_text(Runtime &rt, Context &ctx) {
     // The board's guide: this player stands at the board; drawn again after a gap, its menu was closed.
+    g_board_guide = false;
     if (g_hall_hub && region::mh_guide_quest_board_text && region::mh_text_manager_ptr && region::mh_text_get) {
         psprecomp::GuestMemory &gm = rt.memory();
         const std::uint32_t texts = gm.load32(*region::mh_text_manager_ptr);
         if (texts != 0 && ctx.gpr[17] == meal_call(rt, ctx, *region::mh_text_get, texts, gm.load16(*region::mh_guide_quest_board_text))) {
             const std::uint64_t now = rt.now_us();
-            if (g_board_open && now - g_board_seen_us > 500'000) set_board_open(false);
+            if (g_board_open && now - g_board_seen_us > 500'000) set_board_open(rt, false);
             g_board_seen_us = now;
+            const auto listed = static_cast<std::size_t>(std::count_if(g_hall_quests.begin(), g_hall_quests.end(),
+                [&](const HallQuest &q) { return q.listed && now - q.last_heard_us <= kQuestHeardFor; }));
+            if (!g_board_open && !g_quest_hosting && listed > hall::Board::rows) {
+                g_board_guide = true;
+                if (region::mh_pad_pressed && (gm.load32(*region::mh_pad_pressed) & 0x1000u)) {
+                    g_board_page = hall::Board::page(listed, g_board_page).next;
+                    hub_log("[board] selected page %zu\n", g_board_page + 1);
+                }
+            } else if (listed <= hall::Board::rows) {
+                g_board_page = 0;
+            }
         }
     }
     static const bool trace = std::getenv("MHF_HUB_TRACE") != nullptr;
@@ -2225,9 +2273,10 @@ void on_hall_guide_text(Runtime &rt, Context &ctx) {
 
 void on_hall_guide_done(Runtime &rt, Context &ctx) {
     if constexpr (kHallMealMapped && kHallMealGuideMapped) {
-        if (!g_hall_meal_guide) return;
-        g_hall_meal_guide = false;
-        const std::optional<std::uint32_t> text_id = region::mh_guide_order_food_text;
+        const bool meal = g_hall_meal_guide;
+        if (!meal && !g_board_guide) return;
+        g_hall_meal_guide = g_board_guide = false;
+        const auto text_id = meal ? region::mh_guide_order_food_text : region::mh_guide_quest_board_text;
         if (!text_id) return;
         psprecomp::GuestMemory &m = rt.memory();
         const std::uint32_t texts = m.load32(*region::mh_text_manager_ptr);
@@ -3353,6 +3402,7 @@ int main(int argc, char **argv) {
                 runtime.set_adhoc_hub_room(hub_room);
                 runtime.register_hook("mh_hall_board_poll", &on_board_poll);
                 runtime.register_hook("mh_hall_board_host", &on_board_host);
+                runtime.register_hook("mh_hall_board_join_result", &on_board_join_result);
                 runtime.set_adhoc_send_observer(&on_game_datagram_sent);
             }
             if constexpr (kHallAppearanceMapped) {
