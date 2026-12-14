@@ -597,6 +597,11 @@ void Runtime::set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint
     if (target != nullptr) s.hub_target = *target;
 }
 
+std::span<const adhoc::Mac> Runtime::adhoc_hub_owned_seats() {
+    const auto &s = hle::net_state(*this);
+    return s.hub_on() ? std::span<const adhoc::Mac>(s.hub_seats) : std::span<const adhoc::Mac>{};
+}
+
 void Runtime::set_adhoc_send_observer(AdhocSendObserver observer) { hle::net_state(*this).send_observer = observer; }
 
 bool Runtime::adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac) {

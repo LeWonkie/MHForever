@@ -506,6 +506,52 @@ bool g_quest_departing = false;
 std::array<std::uint8_t, 6> g_quest_target{};
 std::uint64_t g_quest_target_since_us = 0;
 
+// Departure research: track a seated hunter's readiness from MHFX P, even
+// when that hunter's native data is currently available. 67/04 records which
+// seats the game actually included in the departure.
+struct DepartureMember {
+    hall::Mac mac{};
+    std::uint64_t heard = 0;
+    bool ready = false;
+};
+std::vector<DepartureMember> g_departure_members;
+constexpr std::uint64_t kReadinessFreshFor = 2'000'000;
+
+void observe_departure_member(Runtime &rt, const hall::Mac &source, std::uint8_t row_state) {
+    const auto seats = rt.adhoc_hub_owned_seats();
+    std::erase_if(g_departure_members, [&](const DepartureMember &m) {
+        return std::find(seats.begin(), seats.end(), m.mac) == seats.end();
+    });
+    if (std::find(seats.begin(), seats.end(), source) == seats.end()) return;
+    auto it = std::find_if(g_departure_members.begin(), g_departure_members.end(),
+                           [&](const DepartureMember &m) { return m.mac == source; });
+    const auto now = rt.now_us();
+    if (row_state != 3 && row_state != 4) {
+        if (it != g_departure_members.end()) g_departure_members.erase(it);
+        return;
+    }
+    const bool ready = row_state == 4;
+    if (it == g_departure_members.end()) {
+        g_departure_members.push_back({source, now, ready});
+    } else {
+        if (it->ready == ready && now - it->heard < kReadinessFreshFor) {
+            it->heard = now;
+            return;
+        }
+        *it = {source, now, ready};
+    }
+    hub_log("[departure] %s reported %s\n", mac_text(source).c_str(), ready ? "ready" : "not ready");
+}
+
+void log_departure_member(Runtime &rt, const hall::Mac &target) {
+    const auto it = std::find_if(g_departure_members.begin(), g_departure_members.end(),
+                                 [&](const DepartureMember &m) { return m.mac == target; });
+    const char *status = "unknown";
+    if (it != g_departure_members.end() && rt.now_us() - it->heard < kReadinessFreshFor)
+        status = it->ready ? "ready" : "not ready";
+    hub_log("[departure] native start to %s, MHFX readiness: %s\n", mac_text(target).c_str(), status);
+}
+
 // This player's own row in the peer table (the entry with its MAC, as the game's own quest code finds it), or 0.
 std::uint32_t own_row(psprecomp::GuestMemory &m) {
     if (!region::mh_hall_local_mac) return 0;
@@ -529,6 +575,7 @@ void quest_state_changed(Runtime &rt) {
     rt.set_adhoc_hub_quest(flags, g_quest_has_target ? &g_quest_target : nullptr);
 }
 void quest_forget(Runtime &rt) {
+    g_departure_members.clear();
     g_quest_departing = false;
     g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
     g_quest_posted.clear();
@@ -617,6 +664,11 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             }
         }
         if (family == 0x67 && version == 16) {
+            if (g_departure_lab && g_quest_hosting && sub == 4 && datagram.size() == 412) {
+                hall::Mac target{};
+                std::copy_n(datagram.begin() + 14, target.size(), target.begin());
+                log_departure_member(rt, target);
+            }
             if (g_quest_hosting && sub == 6 && datagram.size() == 25) {
                 g_quest_departing = datagram[24] == 2; // native host commits or rolls back departure
             } else if (g_quest_in_party && !g_quest_hosting && sub == 3 && datagram.size() == 24 &&
@@ -626,12 +678,14 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             }
         }
         if (family == 0x66 && sub == 0x06) { // the quest is posted
+            g_departure_members.clear();
             g_quest_departing = false;
             g_quest_hosting = true;
             g_quest_posted.assign(datagram.begin(), datagram.end());
             quest_state_changed(rt);
             hub_log("[hub] quest posted\n");
         } else if (family == 0x65 && sub == 0x07) { // a contract cancelled
+            g_departure_members.clear();
             g_quest_departing = false;
             g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
             g_quest_posted.clear();
@@ -721,6 +775,10 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
         }
         q->last_heard_us = rt.now_us();
         return;
+    }
+    if (g_departure_lab && g_quest_hosting && message[4] == kMessagePosition &&
+        message[5] == 1 && message.size() >= 32) {
+        observe_departure_member(rt, source, message[30]);
     }
     if (!rt.adhoc_peer_hidden(source)) return; // a player the game shows: the game has its own data
     auto it = std::find_if(g_figurants.begin(), g_figurants.end(), [&](const Figurant &f) { return f.mac == source; });
