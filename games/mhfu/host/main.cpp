@@ -516,6 +516,8 @@ struct DepartureMember {
 };
 std::vector<DepartureMember> g_departure_members;
 constexpr std::uint64_t kReadinessFreshFor = 2'000'000;
+std::optional<std::uint64_t> g_departure_committed_at;
+
 
 void observe_departure_member(Runtime &rt, const hall::Mac &source, std::uint8_t row_state) {
     const auto seats = rt.adhoc_hub_owned_seats();
@@ -547,7 +549,8 @@ void log_departure_member(Runtime &rt, const hall::Mac &target) {
     const auto it = std::find_if(g_departure_members.begin(), g_departure_members.end(),
                                  [&](const DepartureMember &m) { return m.mac == target; });
     const char *status = "unknown";
-    if (it != g_departure_members.end() && rt.now_us() - it->heard < kReadinessFreshFor)
+    const auto when = g_departure_committed_at.value_or(rt.now_us());
+    if (it != g_departure_members.end() && when - it->heard < kReadinessFreshFor)
         status = it->ready ? "ready" : "not ready";
     hub_log("[departure] native start to %s, MHFX readiness: %s\n", mac_text(target).c_str(), status);
 }
@@ -576,6 +579,7 @@ void quest_state_changed(Runtime &rt) {
 }
 void quest_forget(Runtime &rt) {
     g_departure_members.clear();
+    g_departure_committed_at.reset();
     g_quest_departing = false;
     g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
     g_quest_posted.clear();
@@ -671,6 +675,8 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             }
             if (g_quest_hosting && sub == 6 && datagram.size() == 25) {
                 g_quest_departing = datagram[24] == 2; // native host commits or rolls back departure
+                if (!g_quest_departing) g_departure_committed_at.reset();
+                else if (g_departure_lab && !g_departure_committed_at) g_departure_committed_at = rt.now_us();
             } else if (g_quest_in_party && !g_quest_hosting && sub == 3 && datagram.size() == 24 &&
                        std::equal(g_quest_target.begin(), g_quest_target.end(), datagram.begin() + 14)) {
                 if (!g_quest_departing) hub_log("[hub] keeping quest seats through the departure handshake\n");
@@ -679,6 +685,7 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
         }
         if (family == 0x66 && sub == 0x06) { // the quest is posted
             g_departure_members.clear();
+            g_departure_committed_at.reset();
             g_quest_departing = false;
             g_quest_hosting = true;
             g_quest_posted.assign(datagram.begin(), datagram.end());
@@ -686,6 +693,7 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             hub_log("[hub] quest posted\n");
         } else if (family == 0x65 && sub == 0x07) { // a contract cancelled
             g_departure_members.clear();
+            g_departure_committed_at.reset();
             g_quest_departing = false;
             g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
             g_quest_posted.clear();
@@ -776,7 +784,7 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
         q->last_heard_us = rt.now_us();
         return;
     }
-    if (g_departure_lab && g_quest_hosting && message[4] == kMessagePosition &&
+    if (g_departure_lab && g_quest_hosting && !g_departure_committed_at && message[4] == kMessagePosition &&
         message[5] == 1 && message.size() >= 32) {
         observe_departure_member(rt, source, message[30]);
     }
