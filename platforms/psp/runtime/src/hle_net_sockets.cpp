@@ -133,7 +133,10 @@ void PdpDelete(Runtime &rt, Context &ctx) {
     NET_TRACE("sceNetAdhocPdpDelete(%d)", sarg(ctx, 0));
     std::uint32_t error = 0;
     if (unavailable(s, error)) return ret(ctx, error);
-    if (sarg(ctx, 0) == s.host_socket) s.host_socket = -1;
+    if (sarg(ctx, 0) == s.host_socket) {
+        s.host_socket = -1;
+        s.game_inbox.clear();
+    }
     ret(ctx, s.sockets->pdp_delete(sarg(ctx, 0)));
 }
 
@@ -233,6 +236,22 @@ void PdpRecv(Runtime &rt, Context &ctx) {
     const std::int32_t room = static_cast<std::int32_t>(rt.memory().load32(length_address));
     if (room < 0) return ret(ctx, se::kInvalidArg);
     if (id == s.host_socket) flush_host_outbox(s);
+    constexpr std::uint64_t kGivenFor = 3'000'000; // an answer belongs to the board consulted now
+    const std::uint64_t now = rt.now_us();
+    std::erase_if(s.game_inbox, [&](const NetState::Given &g) { return now - g.at_us > kGivenFor; });
+    if (id == s.host_socket && !s.game_inbox.empty()) { // Runtime::give_adhoc_datagram
+        const auto [source, data, at_us] = std::move(s.game_inbox.front());
+        s.game_inbox.erase(s.game_inbox.begin());
+        const auto size = static_cast<std::uint32_t>(data.size());
+        rt.memory().store32(length_address, size);
+        // Too big for the game's buffer: told once and dropped, so that it never blocks the datagrams behind it.
+        if (size > static_cast<std::uint32_t>(room)) return ret(ctx, se::kNotEnoughSpace);
+        write_mac(rt, mac_address, source);
+        rt.memory().store16(port_address, s.host_port);
+        if (size != 0) rt.memory().copy_in(buffer_address, std::span<const std::uint8_t>(data.data(), size));
+        NET_TRACE("sceNetAdhocPdpRecv(%d): %u bytes given (a hall player's)", id, size);
+        return ret(ctx, 0);
+    }
     std::vector<std::uint8_t> buffer(std::min<std::size_t>(static_cast<std::size_t>(room), kPdpMax));
     std::uint32_t length = static_cast<std::uint32_t>(buffer.size());
     ad::Mac source{};
@@ -253,7 +272,9 @@ void PdpRecv(Runtime &rt, Context &ctx) {
             s.host_handler(rt, source, std::span<const std::uint8_t>(buffer.data(), length));
             return true;
         }
-        return !s.peer_visible(source);
+        // A board's detail request (66/05) and its answer cross the party limits: hosts are asked from the whole hall.
+        const bool board_detail = length >= 8 && buffer[6] == 0x66 && buffer[7] == 0x05;
+        return !board_detail && !s.peer_visible(source);
     };
     for (int taken = 0; result == 0 && not_for_the_game(); ++taken) {
         if (taken == 256) return ret(ctx, se::kWouldBlock);

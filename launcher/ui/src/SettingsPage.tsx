@@ -897,6 +897,10 @@ export function GameSettingsPage({ state, onChange, onChangeCopy, onRemoveCopy, 
           <Toggle on={s.hallFelyneMeal ?? false} onToggle={() => onChange({ hallFelyneMeal: !(s.hallFelyneMeal ?? false) })} label="Felyne meal in the hall" />
         </div>
         <div className="srow">
+          <div className="slabel"><b>Extended halls</b><span>Gathering Halls for more than 4 hunters, separate from the normal ones: you meet only players who also turned this on, never PPSSPP or PSP players. Europe only for now.</span></div>
+          <Toggle on={s.extendedHalls ?? false} onToggle={() => onChange({ extendedHalls: !(s.extendedHalls ?? false) })} label="Extended halls" />
+        </div>
+        <div className="srow">
           <div className="slabel"><b>Sharpness gauge</b><span>Shows how much of the sharpness colour is left, on the blade, in steps of 5%.</span></div>
           <Toggle on={s.sharpnessGauge ?? false} onToggle={() => onChange({ sharpnessGauge: !(s.sharpnessGauge ?? false) })} label="Sharpness gauge" />
         </div>

@@ -32,6 +32,15 @@ mh_smithy_improve_list_update = 0x09AA4960 # (List*): the improve list, once per
 mh_smithy_panel_draw          = 0x09A83BD8 # (List*): the panel the list shows (details, materials or Info)
 mh_smithy_model_update        = 0x09AB70C8 # (Model*): the smithy's weapon model; the left stick turns it
 
+# On-screen log (research, 2026-12-14: the meal's message lines, mh_meal_apply, are formatted then handed to
+# mh_log_line; the other three sit next to it and are called the same way). Hooked under MHF_HUB_TRACE to find which
+# writes the hall's arrival and departure lines.
+mh_log_line   = 0x08830850
+mh_log_line_b = 0x088307BC
+mh_log_line_c = 0x08830728
+mh_log_line_d = 0x0883095C
+mh_format     = 0x0880E8F0 # (buffer, format, ...): formats a text into a buffer (the meal's lines; research hook)
+
 [data]
 # Original icon atlases in DATA.BIN: first Western language has the same icon layout as the other languages.
 mh_gathering_hud_file = 30 # HUD atlas is image 1

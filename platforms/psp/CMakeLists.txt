@@ -245,6 +245,11 @@ if(MHF_BUILD_TESTS)
     set_tests_properties(psp_network_timeouts PROPERTIES ENVIRONMENT "MHF_NET_DIAGNOSTICS=0" TIMEOUT 15)
     set_tests_properties(psp_network_timeouts_diagnostics PROPERTIES ENVIRONMENT "MHF_NET_DIAGNOSTICS=1" TIMEOUT 15)
 
+    add_executable(test_adhoc_hub_seats tests/test_adhoc_hub_seats.cpp)
+    target_include_directories(test_adhoc_hub_seats PRIVATE ${PROJECT_SOURCE_DIR}/tests/support ${CMAKE_CURRENT_SOURCE_DIR}/runtime/src)
+    mhf_target_warnings(test_adhoc_hub_seats)
+    add_test(NAME psp_adhoc_hub_seats COMMAND test_adhoc_hub_seats)
+
     # Against a real ad hoc server; skipped unless MHF_ADHOC_TEST_SERVER names one.
     add_executable(test_adhocctl_server tests/test_adhocctl_server.cpp)
     target_include_directories(test_adhocctl_server PRIVATE ${PROJECT_SOURCE_DIR}/tests/support ${CMAKE_CURRENT_SOURCE_DIR}/runtime/src)

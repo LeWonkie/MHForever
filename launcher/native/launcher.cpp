@@ -339,6 +339,7 @@ Json default_settings() {
     s["widescreen"] = false; // the 3D fills a window wider than the PSP's screen (the in-game menu changes it too)
     s["trueWeaponValues"] = false; // menus show attack and element without the game's display multipliers
     s["fastSupplyBox"] = false; // the supply box takes the next button soon after a take-out
+    s["extendedHalls"] = false; // the hub (more than 4 hunters, figurants) in halls of its own (Europe only for now)
     s["hallFelyneMeal"] = false; // Triangle at a hall table orders a Felyne Kitchen meal (Europe only for now)
     s["hallChangeEquipment"] = false; // the hall's Small Item Box offers Change Equipment (Europe only for now)
     s["sharpnessGauge"] = false; // how much of the sharpness colour is left, shown on the blade
@@ -1720,7 +1721,7 @@ void Launcher::apply_settings(const std::string &disc_id, const Json &partial) {
         s["smoothTextures"] = smooth;
         s["textureFilter"] = smooth ? "linear" : "auto";
     }
-    for (const char *key : {"fullscreen", "smaa", "packMipmaps", "projectedShadows", "wholeMapShadows", "widescreen", "integerScale", "controlsHintSeen", "trueWeaponValues", "fastSupplyBox", "hallChangeEquipment", "hallFelyneMeal", "sharpnessGauge", "smithyBrowse", "smithyLayout",
+    for (const char *key : {"fullscreen", "smaa", "packMipmaps", "projectedShadows", "wholeMapShadows", "widescreen", "integerScale", "controlsHintSeen", "trueWeaponValues", "fastSupplyBox", "hallChangeEquipment", "hallFelyneMeal", "extendedHalls", "sharpnessGauge", "smithyBrowse", "smithyLayout",
                             "analogCamera", "mouseCamera", "hornSongs", "gatheringAssistance", "holdToGather", "skipIntro", "fucDosAudio", "fucHornTweak", "fucLaoEarlyKill", "fucFullChest",
                             "fucDrinkBuff", "fdxHoldToGather", "fdxTrueRaw", "fdxLaoEarlyKill", "fdxSnsDebuff", "fdxFileReplacer",
                             "fdxFelyneSkills", "fdxDrinkBuff", "fdxInstantSupply", "fdxOfflineTreasure"}) {
@@ -2346,6 +2347,7 @@ Launcher::LaunchPlan Launcher::plan_launch(const std::string &game_id) {
     if (s["fastSupplyBox"].as_bool()) plan.args.push_back("--fast-supply-box");
     if (s["hallChangeEquipment"].as_bool()) plan.args.push_back("--hall-change-equipment");
     if (s["hallFelyneMeal"].as_bool()) plan.args.push_back("--hall-felyne-meal");
+    if (s["extendedHalls"].as_bool()) plan.args.push_back("--extended-halls");
     if (s["sharpnessGauge"].as_bool()) plan.args.push_back("--sharpness-gauge");
     if (s["smithyBrowse"].as_bool()) {
         plan.args.push_back("--smithy-browse");

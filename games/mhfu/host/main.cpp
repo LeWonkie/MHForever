@@ -36,6 +36,7 @@
 #include "hall_roster.hpp"
 #include "hall_card.hpp"
 #include "hall_gift.hpp"
+#include "hall_extended.hpp"
 #include "host/keymap.hpp"
 #include "host/padmap.hpp"
 
@@ -339,6 +340,7 @@ std::uint32_t clone_slot() {
 std::uint32_t g_clone_block = 0;
 constexpr std::uint32_t kFigurantSlot = 5;
 bool g_hall_hub = false;          // --hall-hub: players beyond the game's 3 others are shown as figurants
+bool g_hub_set_up = false; // the hub was set up at start: g_hall_hub then follows the hall joined (Runtime::adhoc_hub_on)
 std::uint32_t g_figurant_entry = 0; // a peer entry (0xC8 bytes) the figurant's arrival reads, in the user partition
 // Each player slot also has 0x1A800 bytes of VRAM (ObjManager::getPlayerFixVram: base + slot * 0x1A800), which the lobby
 // sets up for slots 0-3 only: slot 4's would be the hall's other models, whose display lists then break. Slots 4 and 5
@@ -448,10 +450,11 @@ struct Figurant {
     std::uint64_t last_heard_us = 0;
     std::uint32_t positions_heard = 0;
     std::uint8_t action_group = 0, action_sub = 0, run_flag = 0;
+    std::uint8_t quest_type = 0, quest_be = 0, quest_bf = 1; // its own list row: +0xB3, +0xBE, +0xBF (on_member_list_row)
 };
 // Figurants beyond the game's player slots: each is loaded through slot 5 (the "bay") with its own model memory and
 // fixed VRAM part, then taken out of the slot; the game still updates and draws it, as both go over its object list.
-constexpr std::uint32_t kMaxFigurants = 16;
+constexpr std::uint32_t kMaxFigurants = 19; // a hall of 20: all the others, for a hunter in no party
 constexpr std::uint32_t kFigurantEntrySize = 0x100; // a peer entry (0xC8) and the position message replayed (+0xD0)
 std::vector<Figurant> g_figurants;
 std::array<bool, kMaxFigurants> g_pool_used{};
@@ -460,38 +463,85 @@ std::int32_t g_bay_owner = -1;                             // the pool index slo
 std::vector<std::uint8_t> g_own_appearance;
 std::uint32_t figurant_entry(const Figurant &f) { return g_figurant_entry + f.index * kFigurantEntrySize; }
 
-// --hall-hub quests, carried by MHForever. The game sees only the players of this player's quest (the runtime's
-// hub_update), and its board asks those only: a host's quest is said to the whole hall ('Q' every 2 s), and a player
-// standing at the board says so (kAdhocHubBrowsing): the runtime then shows its game up to 3 hosts, and those hosts
-// this player, so that the board lists their quests. With more quests, Triangle shows the next 3. Joining one makes
-// its host this player's target: they see each other until the quest is over.
+// --hall-hub quests, carried by MHForever. The game sees only the players of this player's party (the runtime's
+// hub_update, adhoc_hub_seats.hpp): a quest's host gives seats to the players asking to join it, and the rest of the
+// hall are figurants. A host says its quest to the whole hall ('Q' every 2 s, with the game's 66/06 "quest posted",
+// which holds the quest). The board asks the players the game sees (66/01) and each host answers with the same data
+// (66/02). The game only takes quests from players it sees: Square at the board makes up to 3 hosts and this player
+// see each other (Runtime::set_adhoc_hub_peek; no seat is taken), each opening the next 3, until the board is closed:
+// picking a quest is a conversation with its host. The board is also given, for each host heard, its 66/06 turned
+// into an answer (Runtime::give_adhoc_datagram), for hosts that do not see it (yet). Joining one (66/03) asks its host for a seat: once given, the
+// two see each other and the game's join goes through (it repeats it). Without a seat within kSeatWaitFor, the
+// request is given up.
 constexpr std::uint8_t kMessageQuest = 'Q';
 constexpr std::uint64_t kQuestHeardFor = 6'000'000;
 struct HallQuest {
     std::array<std::uint8_t, 6> host{};
     std::uint64_t last_heard_us = 0;
+    std::vector<std::uint8_t> posted; // its game's 66/06
 };
 std::vector<HallQuest> g_hall_quests;     // of other players, heard lately
+std::vector<std::uint8_t> g_quest_posted; // this player's game's 66/06, while it hosts
+constexpr std::uint64_t kSeatWaitFor = 10'000'000;
+std::uint64_t g_board_seen_us = 0; // when the board's guide ("Check Quest Board") was last drawn
+bool g_board_open = false;         // Square at the board: its menu is open, the hosts peeked at
+std::array<std::uint8_t, 6> g_board_last{}; // the last host the board's previous opening peeked at
+// The board is not closed by its guide being drawn again until the game's question (66/01) has had its answers: the
+// hosts must still be seen when they come. Extended by the opening and by each 66/01.
+constexpr std::uint64_t kBoardHoldFor = 3'000'000;
+std::uint64_t g_board_hold_until_us = 0;
+void board_peek(Runtime &rt, bool open) {
+    std::vector<std::array<std::uint8_t, 6>> hosts;
+    if (open && !g_hall_quests.empty()) {
+        // Pages follow the hosts' MAC order from the one after the last peeked: quests that lapse between two openings
+        // do not make a host skipped or shown twice.
+        std::vector<std::array<std::uint8_t, 6>> all;
+        for (const HallQuest &q : g_hall_quests) all.push_back(q.host);
+        std::sort(all.begin(), all.end());
+        const std::size_t n = all.size();
+        const std::size_t start = std::upper_bound(all.begin(), all.end(), g_board_last) - all.begin();
+        for (std::size_t k = 0; k < std::min<std::size_t>(3, n); ++k) hosts.push_back(all[(start + k) % n]);
+        g_board_last = hosts.back();
+    }
+    g_board_open = open;
+    if (open) g_board_hold_until_us = rt.now_us() + kBoardHoldFor;
+    rt.set_adhoc_hub_peek(hosts);
+    hub_log("[hub] quest board %s: %zu host(s) seen\n", open ? "opened" : "closed", hosts.size());
+}
 bool g_quest_hosting = false, g_quest_in_party = false;
 bool g_quest_has_target = false;
 std::array<std::uint8_t, 6> g_quest_target{};
 std::uint64_t g_quest_target_since_us = 0;
-std::uint8_t g_quest_page = 0;            // at the board, which 3 hosts (Triangle: the next)
-std::uint64_t g_board_seen_us = 0;        // when the board's guide was last drawn
-bool g_board_open = false;                // Square pressed at the board: its menu is open
-bool g_quest_browsing = false;
-constexpr std::uint64_t kBoardNearFor = 3'000'000, kBoardOpenFor = 300'000'000;
+
+// This player's own row in the peer table (the entry with its MAC, as the game's own quest code finds it), or 0.
+std::uint32_t own_row(psprecomp::GuestMemory &m) {
+    if (!region::mh_hall_local_mac) return 0;
+    const std::uint32_t table = m.load32(*region::mh_peer_table_ptr);
+    if (table == 0) return 0;
+    std::array<std::uint8_t, 6> self{};
+    m.copy_out(*region::mh_hall_local_mac, self);
+    const std::int8_t count = static_cast<std::int8_t>(m.load8(table + 0xEE3));
+    for (std::int32_t i = 0; i < count && i < 4; ++i) {
+        const std::uint32_t entry = table + 0x57C + 0xC8u * static_cast<std::uint32_t>(i);
+        bool same = true;
+        for (std::uint32_t b = 0; b < 6 && same; ++b) same = m.load8(entry + b) == self[b];
+        if (same) return entry;
+    }
+    return 0;
+}
+std::array<float, 3> g_board_opened_at{}; // where this player stood when it opened the board
 
 void quest_state_changed(Runtime &rt) {
-    const std::uint8_t flags = (g_quest_hosting ? Runtime::kAdhocHubHosting : 0) | (g_quest_in_party ? Runtime::kAdhocHubInParty : 0) |
-                               (g_quest_browsing ? Runtime::kAdhocHubBrowsing : 0);
-    rt.set_adhoc_hub_quest(flags, g_quest_has_target ? &g_quest_target : nullptr, g_quest_page);
+    const std::uint8_t flags = (g_quest_hosting ? Runtime::kAdhocHubHosting : 0) | (g_quest_in_party ? Runtime::kAdhocHubInParty : 0);
+    rt.set_adhoc_hub_quest(flags, g_quest_has_target ? &g_quest_target : nullptr);
 }
 void quest_forget(Runtime &rt) {
-    g_quest_hosting = g_quest_in_party = g_quest_has_target = g_quest_browsing = g_board_open = false;
-    g_quest_page = 0;
-    g_board_seen_us = 0;
+    g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
+    g_quest_posted.clear();
     g_hall_quests.clear();
+    if (g_board_open) board_peek(rt, false);
+    else rt.set_adhoc_hub_peek({}); // also drops the board's answers still waiting
+    g_board_seen_us = 0;
     quest_state_changed(rt);
 }
 
@@ -500,12 +550,28 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
         const std::uint8_t family = datagram[6], sub = datagram[7], version = datagram[5];
         if (family == 0x66 && sub == 0x06) { // the quest is posted
             g_quest_hosting = true;
+            g_quest_posted.assign(datagram.begin(), datagram.end());
             quest_state_changed(rt);
             hub_log("[hub] quest posted\n");
         } else if (family == 0x65 && sub == 0x07) { // a contract cancelled
             g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
+            g_quest_posted.clear();
             quest_state_changed(rt);
             hub_log("[hub] quest cancelled\n");
+        } else if (family == 0x66 && sub == 0x01) { // the board asks for quests: the hosts the game does not see answer too
+            std::array<std::uint8_t, 6> self{};
+            if (region::mh_hall_local_mac) rt.memory().copy_out(*region::mh_hall_local_mac, self);
+            std::size_t given = 0;
+            if (g_board_open) g_board_hold_until_us = rt.now_us() + kBoardHoldFor;
+            for (const HallQuest &q : g_hall_quests) {
+                if (q.posted.size() < 24 || (g_quest_in_party && q.host == g_quest_target)) continue; // its own host answers
+                std::vector<std::uint8_t> answer = q.posted;
+                answer[7] = 0x02;                                     // 66/06 "posted" -> 66/02 "the quest asked for"
+                std::copy(self.begin(), self.end(), answer.begin() + 14); // to this player
+                rt.give_adhoc_datagram(q.host, std::move(answer));
+                ++given;
+            }
+            if (given != 0) hub_log("[hub] quest board: %zu quest(s) of the hall given to it\n", given);
         } else if (family == 0x66 && sub == 0x03 && version == 1) { // asked to join a quest: its host's
             // The game sends it to all; its header says whom to (bytes 14..19, as in its replies).
             std::array<std::uint8_t, 6> host = destination;
@@ -558,12 +624,7 @@ bool hub_in_lobby(Runtime &rt) {
     if (!in_lobby) {
         left_hall = true;
         g_hall_quests.clear();
-        if (g_quest_browsing || g_board_open || g_board_seen_us != 0 || g_quest_page != 0) { // the board is gone too
-            g_quest_browsing = g_board_open = false;
-            g_board_seen_us = 0;
-            g_quest_page = 0;
-            quest_state_changed(rt);
-        }
+        if (g_board_open) board_peek(rt, false);
     } else if (left_hall) {
         left_hall = false;
         if (g_quest_hosting || g_quest_in_party || g_quest_has_target) {
@@ -586,11 +647,12 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
     if (message.size() >= 8 && message[4] == kMessageQuest) {
         auto q = std::find_if(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &h) { return h.host == source; });
         if (q == g_hall_quests.end()) {
-            g_hall_quests.push_back({source, 0});
+            g_hall_quests.push_back({source, 0, {}});
             q = std::prev(g_hall_quests.end());
             hub_log("[hub] quest heard from %s\n", mac_text(source).c_str());
         }
         q->last_heard_us = rt.now_us();
+        q->posted.assign(message.begin() + 8, message.end());
         return;
     }
     if (!rt.adhoc_peer_hidden(source)) return; // a player the game shows: the game has its own data
@@ -624,6 +686,15 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
             f.action_group = message[24];
             f.action_sub = message[25];
             f.run_flag = message[26];
+        }
+        if (message.size() >= 8 + 24) { // its list row's quest (older copies send 20 bytes: no quest shown)
+            if (f.quest_type != message[28] || f.quest_be != message[29] || f.quest_bf != message[30]) {
+                hub_log("[hub] figurant %s row: quest state %02X, host %02X, type %02X\n", mac_text(f.mac).c_str(), message[30],
+                        message[29], message[28]);
+            }
+            f.quest_type = message[28];
+            f.quest_be = message[29];
+            f.quest_bf = message[30];
         }
         f.have_position = f.fresh_position = true;
         ++f.positions_heard;
@@ -704,6 +775,7 @@ void show_figurant(Runtime &rt, Context &ctx, Figurant &f) {
     }
 }
 
+
 // Each frame (PlayerManager::draw) while the lobby exists.
 void hub_frame(Runtime &rt, Context &ctx) {
     if (!hub_in_lobby(rt)) return;
@@ -717,13 +789,63 @@ void hub_frame(Runtime &rt, Context &ctx) {
     // This player, for the hidden others.
     const std::uint32_t self = m.load32(manager + 12 + m.load8(game + 0x28) * 4u);
     if (self != 0 && m.contains(self, 0x240) && frame % 4 == 0) {
-        std::vector<std::uint8_t> p = hub_message(kMessagePosition, 20);
+        std::vector<std::uint8_t> p = hub_message(kMessagePosition, 24);
         for (std::uint32_t b = 0; b < 12; ++b) p[8 + b] = m.load8(self + 0x40 + b); // the local hunter moves at +0x40
         const std::uint16_t heading = static_cast<std::uint16_t>(m.load32(self + 0x1F4));
         std::memcpy(p.data() + 20, &heading, 2);
         p[24] = m.load8(self + 0x298); // the lobby action (group, sub) and the flag a hall position message carries
         p[25] = m.load8(self + 0x299);
         p[26] = static_cast<std::uint8_t>(m.load32(self + 0x10F8) & 1);
+        // Its own list row: the quest it posted or joined, as the others' lists show it.
+        if (const std::uint32_t row = own_row(m); row != 0) {
+            p[28] = m.load8(row + 0xB3); // the quest's type: the icon's colour
+            p[29] = m.load8(row + 0xBE); // the host marker
+            p[30] = m.load8(row + 0xBF); // 3 or 4: a quest
+        }
+        static std::uint32_t last_sent = 0xFFFFFFFF;
+        const std::uint32_t sent = p[28] << 16 | p[29] << 8 | p[30];
+        if (sent != last_sent) {
+            last_sent = sent;
+            hub_log("[hub] own row: quest state %02X, host %02X, type %02X\n", p[30], p[29], p[28]);
+        }
+        // Research (MHF_HUB_TRACE): the rows of the players this game sees, as the game itself fills them.
+        if (static const bool trace = std::getenv("MHF_HUB_TRACE") != nullptr; trace && frame % 60 == 0) {
+            static std::string last_rows;
+            std::string rows;
+            if (const std::uint32_t table = m.load32(*region::mh_peer_table_ptr); table != 0) {
+                const std::int8_t count = static_cast<std::int8_t>(m.load8(table + 0xEE3));
+                for (std::int32_t i = 0; i < count && i < 4; ++i) {
+                    const std::uint32_t e = table + 0x57C + 0xC8u * static_cast<std::uint32_t>(i);
+                    char buf[64];
+                    std::snprintf(buf, sizeof buf, " [%d: %02X:%02X state %02X host %02X type %02X]", i, m.load8(e + 4), m.load8(e + 5),
+                                  m.load8(e + 0xBF), m.load8(e + 0xBE), m.load8(e + 0xB3));
+                    rows += buf;
+                }
+            }
+            if (rows != last_rows) {
+                last_rows = rows;
+                hub_log("[hub-trace] game's rows:%s\n", rows.c_str());
+            }
+        }
+        // Back in the hall without a quest (left, cancelled or played): out of its party too.
+        static bool had_quest = false;
+        const bool has_quest = p[30] == 3 || p[30] == 4;
+        if (had_quest && !has_quest && (g_quest_hosting || g_quest_in_party)) {
+            g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
+            g_quest_posted.clear();
+            quest_state_changed(rt);
+            hub_log("[hub] no quest any more: out of the party\n");
+        }
+        had_quest = has_quest;
+        // Walked away from the board: the hosts it peeked at go back to figurants.
+        float here[3];
+        std::memcpy(here, p.data() + 8, 12);
+        if (g_board_open) {
+            const float dx = here[0] - g_board_opened_at[0], dz = here[2] - g_board_opened_at[2];
+            if (dx * dx + dz * dz > 60.0f * 60.0f) board_peek(rt, false);
+        } else {
+            std::copy(here, here + 3, g_board_opened_at.begin());
+        }
         rt.send_adhoc_message(std::move(p));
     }
     if (!g_own_appearance.empty() && frame % 60 == 0) {
@@ -731,7 +853,11 @@ void hub_frame(Runtime &rt, Context &ctx) {
         std::copy(g_own_appearance.begin(), g_own_appearance.end(), a.begin() + 8);
         rt.send_adhoc_message(std::move(a));
     }
-    if (g_quest_hosting && frame % 60 == 30) rt.send_adhoc_message(hub_message(kMessageQuest, 0));
+    if (g_quest_hosting && frame % 60 == 30) {
+        std::vector<std::uint8_t> q = hub_message(kMessageQuest, g_quest_posted.size());
+        std::copy(g_quest_posted.begin(), g_quest_posted.end(), q.begin() + 8);
+        rt.send_adhoc_message(std::move(q));
+    }
     const std::uint64_t now = rt.now_us();
     std::erase_if(g_hall_quests, [&](const HallQuest &q) { return now - q.last_heard_us > kQuestHeardFor; });
     if (g_quest_has_target) { // its host no longer says its quest: it is over
@@ -742,20 +868,19 @@ void hub_frame(Runtime &rt, Context &ctx) {
             hub_log("[hub] the quest joined is no longer said: left it\n");
         }
     }
-    // Square near the board opens its menu (the guide is gone then): the hosts stay shown while it is open.
+    // Square at the board opens it: up to 3 hosts are seen one way until it is closed (its guide drawn again).
     constexpr std::uint32_t kSquare = 0x8000;
-    if (g_board_seen_us != 0 && now - g_board_seen_us < 300'000 && region::mh_pad_pressed &&
-        (rt.memory().load32(*region::mh_pad_pressed) & kSquare) != 0 && !g_board_open) {
-        g_board_open = true;
-        hub_log("[hub] quest board opened\n");
+    if (!g_board_open && !g_quest_hosting && g_board_seen_us != 0 && now - g_board_seen_us < 300'000 && region::mh_pad_pressed &&
+        (m.load32(*region::mh_pad_pressed) & kSquare) != 0) {
+        board_peek(rt, true);
+    } else if (g_board_open && now - g_board_seen_us > 300'000'000) {
+        board_peek(rt, false);
     }
-    const bool browsing = !g_quest_in_party && !g_quest_hosting && g_board_seen_us != 0 &&
-                          now - g_board_seen_us < (g_board_open ? kBoardOpenFor : kBoardNearFor);
-    if (browsing != g_quest_browsing) {
-        g_quest_browsing = browsing;
-        if (!browsing) g_board_open = false;
+    // Asked to join a quest and given no seat (its host's party is full): the request is given up.
+    if (g_quest_in_party && g_quest_has_target && rt.adhoc_peer_hidden(g_quest_target) && now - g_quest_target_since_us > kSeatWaitFor) {
+        g_quest_in_party = g_quest_has_target = false;
         quest_state_changed(rt);
-        hub_log("[hub] %s the quest board\n", browsing ? "at" : "away from");
+        hub_log("[hub] no seat in the quest of %s: request given up\n", mac_text(g_quest_target).c_str());
     }
     rt.pump_adhoc_messages();
     const std::uint32_t slots = manager + 12;
@@ -954,17 +1079,26 @@ void on_members_done(Runtime &rt, Context &ctx) {
     const std::int32_t y = static_cast<std::int16_t>(m.load16(sp + 0x32));
     const std::uint32_t height = m.load16(sp + 0x34);
     std::uint32_t row = ctx.gpr[18];
-    // A shown peer's row state (+0xBE, +0xBF), for the figurants' rows to look the same.
-    const std::uint8_t state_be = m.load8(table + 0x57C + 0xBE), state_bf = m.load8(table + 0x57C + 0xBF);
+    // A figurant's row shows its quest as its own game's list does: the row drawer shows an icon when the row's +0xBF is
+    // 3 or 4, of the colour of the quest type at the row's own +0xB3 (+0xBE picks the icon's variant). Each player sends
+    // the three bytes of its own row with its position.
+    // Research (MHF_HUB_TRACE): the first entry's state, as it changes.
+    static std::uint16_t last_state = 0xFFFF;
+    const std::uint16_t first_state = static_cast<std::uint16_t>(m.load8(table + 0x57C + 0xBE) << 8 | m.load8(table + 0x57C + 0xBF));
+    if (std::getenv("MHF_HUB_TRACE") != nullptr && first_state != last_state) {
+        last_state = first_state;
+        hub_log("[hub-trace] first member row state +0xBE %02X, +0xBF %02X, type +0xB3 %02X\n", first_state >> 8, first_state & 0xFF, m.load8(table + 0x57C + 0xB3));
+    }
     for (const Figurant &f : g_figurants) {
         if (f.stage != FigurantStage::Live) continue;
         const std::uint32_t entry = figurant_entry(f);
         const std::uint32_t fake = entry - 0x57C;
         const std::uint8_t saved_count = m.load8(fake + 0xEE3);
-        const std::uint8_t saved_be = m.load8(entry + 0xBE), saved_bf = m.load8(entry + 0xBF);
+        const std::uint8_t saved_b3 = m.load8(entry + 0xB3), saved_be = m.load8(entry + 0xBE), saved_bf = m.load8(entry + 0xBF);
         m.store8(fake + 0xEE3, 0);
-        m.store8(entry + 0xBE, state_be);
-        m.store8(entry + 0xBF, state_bf);
+        m.store8(entry + 0xB3, f.quest_type);
+        m.store8(entry + 0xBE, f.quest_be);
+        m.store8(entry + 0xBF, f.quest_bf == 3 || f.quest_bf == 4 ? f.quest_bf : 1);
         m.store32(*region::mh_peer_table_ptr, fake);
         Context call = ctx;
         call.gpr[4] = cockpit;
@@ -975,6 +1109,7 @@ void on_members_done(Runtime &rt, Context &ctx) {
         rt.call(call, *region::mh_member_list_row);
         m.store32(*region::mh_peer_table_ptr, table);
         m.store8(fake + 0xEE3, saved_count);
+        m.store8(entry + 0xB3, saved_b3);
         m.store8(entry + 0xBE, saved_be);
         m.store8(entry + 0xBF, saved_bf);
         ++row;
@@ -1475,6 +1610,7 @@ void on_label_player(Runtime &rt, Context &ctx) {
 // Clone test: the lobby fades in and shows only the hunters of slots 1-3 (SKIP_DRAW, drawFlags bit 4, stays set on others).
 // Right before PlayerManager::draw queues the player list, the clone is shown at full fade.
 void on_player_draw(Runtime &rt, Context &ctx) {
+    if (g_hub_set_up) g_hall_hub = rt.adhoc_hub_on(); // the last hall joined, kept while it is left
     if (g_hall_hub) {
         hub_frame(rt, ctx);
         if (!g_figurants.empty()) { card_frame(rt, ctx); gift_frame(rt, ctx); }
@@ -1861,10 +1997,65 @@ void on_hall_guide_stand_up(Runtime &rt, Context &ctx) {
     }
 }
 
+// Research (MHF_HUB_TRACE): each line the game hands its on-screen log functions, with the function, its caller and the
+// text an argument points to (the hall's arrival and departure lines: which function, which text).
+template <char Which> void on_log_line(Runtime &rt, Context &ctx) {
+    static const bool trace = std::getenv("MHF_HUB_TRACE") != nullptr;
+    if (!trace) return;
+    psprecomp::GuestMemory &m = rt.memory();
+    std::string line;
+    for (int a = 4; a <= 7; ++a) {
+        const std::uint32_t p = ctx.gpr[a];
+        std::string text;
+        for (std::uint32_t i = 0; i < 80 && m.contains(p + i, 1); ++i) {
+            const std::uint8_t c = m.load8(p + i);
+            if (c == 0) break;
+            text += (c >= 0x20 && c < 0x7F) ? static_cast<char>(c) : '.';
+        }
+        char b[32];
+        std::snprintf(b, sizeof b, " a%d=%08X", a - 4, p);
+        line += b;
+        if (text.size() >= 3) line += " \"" + text + "\"";
+    }
+    hub_log("[hub-trace] log line (%c) from %08X:%s\n", Which, ctx.gpr[31], line.c_str());
+}
+
+// Research (MHF_HUB_TRACE): each text the game formats, with its caller (once per caller every 2 s): which line the
+// hall's arrival and departure messages are made from, and where.
+void on_format(Runtime &rt, Context &ctx) {
+    static const bool trace = std::getenv("MHF_HUB_TRACE") != nullptr;
+    if (!trace) return;
+    static std::map<std::uint32_t, std::uint64_t> last;
+    const std::uint64_t now = rt.now_us();
+    auto &seen = last[ctx.gpr[31]];
+    if (seen != 0 && now - seen < 2'000'000) return;
+    seen = now;
+    psprecomp::GuestMemory &m = rt.memory();
+    const auto text = [&](std::uint32_t p) {
+        std::string t;
+        for (std::uint32_t i = 0; i < 80 && p != 0 && m.contains(p + i, 1); ++i) {
+            const std::uint8_t c = m.load8(p + i);
+            if (c == 0) break;
+            t += (c >= 0x20 && c < 0x7F) ? static_cast<char>(c) : '.';
+        }
+        return t;
+    };
+    hub_log("[hub-trace] format at %.1f s from %08X: \"%s\" a2 \"%s\" a3 \"%s\"\n", static_cast<double>(now) / 1e6, ctx.gpr[31],
+            text(ctx.gpr[5]).c_str(), text(ctx.gpr[6]).c_str(), text(ctx.gpr[7]).c_str());
+}
+
 // Research (MHF_HUB_TRACE): the guide's text each time it changes, and which guide text id gives it.
-void on_board_guide(Runtime &rt, Context &ctx);
 void on_hall_guide_text(Runtime &rt, Context &ctx) {
-    on_board_guide(rt, ctx);
+    // The board's guide: this player stands at the board; drawn again after a gap, its menu was closed.
+    if (g_hall_hub && region::mh_guide_quest_board_text && region::mh_text_manager_ptr && region::mh_text_get) {
+        psprecomp::GuestMemory &gm = rt.memory();
+        const std::uint32_t texts = gm.load32(*region::mh_text_manager_ptr);
+        if (texts != 0 && ctx.gpr[17] == meal_call(rt, ctx, *region::mh_text_get, texts, gm.load16(*region::mh_guide_quest_board_text))) {
+            const std::uint64_t now = rt.now_us();
+            if (g_board_open && now - g_board_seen_us > 500'000 && now >= g_board_hold_until_us) board_peek(rt, false);
+            g_board_seen_us = now;
+        }
+    }
     static const bool trace = std::getenv("MHF_HUB_TRACE") != nullptr;
     static std::uint32_t last = 0;
     if (!trace || ctx.gpr[17] == last) return;
@@ -1889,42 +2080,12 @@ void on_hall_guide_text(Runtime &rt, Context &ctx) {
     hub_log("[hub-trace] guide text %08X (id at %s): %s\n", last, id.c_str(), text.c_str());
 }
 
-// At the quest board: this player browses (the runtime shows it hosts), and with more quests than the board's lines,
-// a second line "Triangle : Check Quest Board" shows the next ones.
-bool g_board_guide = false;
-void on_board_guide(Runtime &rt, Context &ctx) {
-    g_board_guide = false;
-    if (!g_hall_hub || !region::mh_guide_quest_board_text || !region::mh_text_manager_ptr || !region::mh_text_get) return;
-    psprecomp::GuestMemory &m = rt.memory();
-    const std::uint32_t texts = m.load32(*region::mh_text_manager_ptr);
-    if (texts == 0 || ctx.gpr[17] != meal_call(rt, ctx, *region::mh_text_get, texts, m.load16(*region::mh_guide_quest_board_text))) return;
-    const std::uint64_t now = rt.now_us();
-    if (g_board_open && now - g_board_seen_us > 500'000) g_board_open = false; // back from the board's menu
-    g_board_seen_us = now;
-    constexpr std::uint32_t kTriangle = 0x1000, kBoardLines = 3;
-    const std::uint32_t pressed = region::mh_pad_pressed ? m.load32(*region::mh_pad_pressed) : 0;
-    if (g_quest_in_party || g_quest_hosting || g_hall_quests.size() <= kBoardLines) {
-        if (g_quest_page != 0) {
-            g_quest_page = 0;
-            quest_state_changed(rt);
-        }
-        return;
-    }
-    g_board_guide = true;
-    if ((pressed & kTriangle) != 0) {
-        const std::size_t pages = (g_hall_quests.size() + kBoardLines - 1) / kBoardLines;
-        g_quest_page = static_cast<std::uint8_t>((g_quest_page + 1) % pages);
-        quest_state_changed(rt);
-        hub_log("[hub] board page %u\n", static_cast<unsigned>(g_quest_page));
-    }
-}
 
 void on_hall_guide_done(Runtime &rt, Context &ctx) {
     if constexpr (kHallMealMapped && kHallMealGuideMapped) {
-        const bool meal = g_hall_meal_guide, board = g_board_guide;
-        if (!meal && !board) return;
-        g_hall_meal_guide = g_board_guide = false;
-        const std::optional<std::uint32_t> text_id = meal ? region::mh_guide_order_food_text : region::mh_guide_quest_board_text;
+        if (!g_hall_meal_guide) return;
+        g_hall_meal_guide = false;
+        const std::optional<std::uint32_t> text_id = region::mh_guide_order_food_text;
         if (!text_id) return;
         psprecomp::GuestMemory &m = rt.memory();
         const std::uint32_t texts = m.load32(*region::mh_text_manager_ptr);
@@ -2851,6 +3012,7 @@ int main(int argc, char **argv) {
     bool fast_supply_box = false; // --fast-supply-box: the supply box takes the next button soon after a take-out
     bool hall_felyne_meal = false;       // --hall-felyne-meal: Triangle at a hall table opens the Felyne Kitchen's meals
     bool hall_change_equipment = false; // --hall-change-equipment: the hall's Small Item Box offers Change Equipment
+    bool extended_halls = false; // --extended-halls: the hub, in halls of its own (hall_extended.hpp)
     bool smithy_browse = false; // --smithy-browse: the smithy's lists scroll with the R or Info panel open
     bool smithy_layout = false; // --smithy-layout: with Info open, Info on the left and the list with materials on the right
     bool analog_camera = false; // --analog-camera: the right stick turns and tilts the camera by how far it is pushed
@@ -2902,6 +3064,7 @@ int main(int argc, char **argv) {
         else if (a == "--hall-change-equipment") hall_change_equipment = true; // research, off by default
         else if (a == "--hall-hub") hall_change_equipment = g_hall_hub = true; // research: a 5th player as a figurant
         else if (a == "--hall-felyne-meal") hall_felyne_meal = true;           // research, off by default
+        else if (a == "--extended-halls") extended_halls = true;               // off by default
         else if (a == "--smithy-browse") smithy_browse = true; // enhancement, off by default
         else if (a == "--smithy-layout") smithy_layout = true; // enhancement, off by default; needs --smithy-browse
         else if (a == "--analog-camera") analog_camera = true; // enhancement, off by default
@@ -2978,6 +3141,15 @@ int main(int argc, char **argv) {
     if (options.adhoc_server.empty()) {
         if (const char *server = std::getenv("MHF_ADHOC_SERVER")) options.adhoc_server = server; // until the launcher sets it
     }
+    // Extended halls: the hub is set up for the session and applies in the extended halls' room only (a private room's
+    // code is kept, so friends meet in a private extended room; all of them need the option). The Game tab's switch
+    // goes back to the normal halls and returns, from the next hall entered on.
+    if (extended_halls) {
+        g_hall_hub = hall_change_equipment = true;
+        if (options.adhoc_room.empty()) options.adhoc_room = hall::kExtendedHallsRoom;
+    }
+    g_hub_set_up = g_hall_hub;
+    const std::string hub_room = options.adhoc_room; // --hall-hub alone: the halls it starts in
     options.adhoc_nickname = adhoc_nick.empty() ? options.osk_default_text : adhoc_nick;
     if (!options.adhoc_server.empty()) options.adhoc_product_code = disc_product_code(options.disc_image);
     // The halls' names start with these (docs/14-rooms-and-friends.md section 1): Freedom Unite's two modes, and the
@@ -3035,6 +3207,7 @@ int main(int argc, char **argv) {
                 runtime.register_hook("mh_hall_card_target", &on_card_target);
                 runtime.register_hook("mh_hall_card_wait", &on_card_wait);
                 runtime.set_adhoc_visible_peers(3);
+                runtime.set_adhoc_hub_room(hub_room);
                 runtime.set_adhoc_send_observer(&on_game_datagram_sent);
             }
             if constexpr (kHallAppearanceMapped) {
@@ -3047,6 +3220,13 @@ int main(int argc, char **argv) {
         }
         if ((hall_felyne_meal || g_hall_hub) && kHallMealGuideMapped) {
             runtime.register_hook("mh_hall_guide_text", &on_hall_guide_text);
+            if (std::getenv("MHF_HUB_TRACE") != nullptr) {
+                runtime.register_hook("mh_log_line", &on_log_line<'a'>);
+                runtime.register_hook("mh_log_line_b", &on_log_line<'b'>);
+                runtime.register_hook("mh_log_line_c", &on_log_line<'c'>);
+                runtime.register_hook("mh_log_line_d", &on_log_line<'d'>);
+                runtime.register_hook("mh_format", &on_format);
+            }
             if (!hall_felyne_meal) runtime.register_hook("mh_hall_guide_done", &on_hall_guide_done);
         }
         if (hall_felyne_meal && kHallMealMapped) {
@@ -3121,6 +3301,8 @@ int main(int argc, char **argv) {
             auto *rt = &runtime;
             std::uint64_t last_vblank = 0;
             unsigned frame = 0;
+            double script_end = 0;
+            for (const auto &p : script) script_end = std::max(script_end, p.at_seconds + p.duration + 0.1);
             // The boot's language screen is the first screen that waits for input. When the player picked a language
             // with --language (the launcher shortcut already selects it), the game highlights that language, so one
             // confirm press satisfies the screen and the boot goes on without a language step.
@@ -3161,7 +3343,8 @@ int main(int argc, char **argv) {
                 // untouched would keep the cross latched and the screen would never see a fresh press. Only while
                 // answering, though: the frontend sets the player's own input on the same poll before this runs, so
                 // writing here afterwards would throw it away and leave the controls dead.
-                if (!script.empty() || answering_language_screen) {
+                // The script drives the pad until its last press is over; the player's own input works after it.
+                if ((!script.empty() && static_cast<double>(now) / 1e6 < script_end) || answering_language_screen) {
                     mhf::psp::ControllerState pad;
                     for (const auto &p : script) {
                         const double t = static_cast<double>(now) / 1e6;
@@ -3258,6 +3441,12 @@ int main(int argc, char **argv) {
                 frontend.add_game_option({"sharpnessGauge", "Sharpness gauge",
                                           "Shows how much of the sharpness colour is left, on the blade, in steps of 5%.", false,
                                           g_sharpness_gauge ? 1 : 0, 0, 1, 1, "", [](int v) { g_sharpness_gauge = v != 0; }});
+            }
+            if (extended_halls) { // for this session only: the launcher keeps its own setting
+                frontend.add_game_option({"extendedHalls", "Extended halls",
+                                          "Gathering Halls for more than 4 hunters. Off: the normal halls. From the next hall you enter.",
+                                          false, 1, 0, 1, 1, "",
+                                          [&runtime, hub_room](int v) { runtime.set_adhoc_room(v ? hub_room : std::string()); }});
             }
             frontend.add_game_option({"fastSupplyBox", "Fast supply box",
                                       "Shortens the delay between items taken from the supply box.",

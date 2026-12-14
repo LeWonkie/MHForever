@@ -44,6 +44,7 @@ export interface Settings {
   trueWeaponValues: boolean; // menus show attack and element without the game's display multipliers
   fastSupplyBox?: boolean; // the supply box takes the next button soon after a take-out
   hallFelyneMeal?: boolean; // Triangle at a hall table opens the Felyne Kitchen's meals
+  extendedHalls?: boolean; // the hub (more than 4 hunters) in halls of its own
   hallChangeEquipment?: boolean; // the hall's Small Item Box offers Change Equipment, and the others see the change
   sharpnessGauge?: boolean; // how much of the sharpness colour is left, shown on the blade
   smithyBrowse?: boolean; // the smithy's lists scroll with the R (materials) or Info panel open
@@ -372,7 +373,7 @@ function simulated(): Native {
     friends: [],
     blocked: [],
     settings: {
-      scale: 4, fullscreen: false, textureFilter: 'auto', smoothTextures: false, smaa: false, packMipmaps: false, anisotropy: 16, widescreen: false, fps: 30, hudSize: 100, trueWeaponValues: false, fastSupplyBox: false, hallChangeEquipment: false, hallFelyneMeal: false, sharpnessGauge: false,
+      scale: 4, fullscreen: false, textureFilter: 'auto', smoothTextures: false, smaa: false, packMipmaps: false, anisotropy: 16, widescreen: false, fps: 30, hudSize: 100, trueWeaponValues: false, fastSupplyBox: false, hallChangeEquipment: false, hallFelyneMeal: false, extendedHalls: false, sharpnessGauge: false,
       smithyBrowse: false, smithyLayout: false, analogCamera: false, analogCameraTurnSpeed: 100, analogCameraTiltSpeed: 100, mouseCamera: false, mouseCameraSpeed: 100,
       gatheringAssistance: false, holdToGather: false, skipIntro: false, hornSongs: false, hornSongsPlace: 'next-to-sheet', language: '', copyImage: false, useCustomArt: true, showGameIcon: true, steamGridDbApiKey: '', autoFetchArtwork: true, musicVolume: 80, sfxVolume: 90,
       keys: { ...defaultKeys }, pad: { ...defaultPad }, adhocServer: '', adhocRoom: '', shareFriendLocation: true, checkUpdates: true,

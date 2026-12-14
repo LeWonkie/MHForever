@@ -3,6 +3,7 @@
 // section 1.2). The socket calls (PDP and PTP) are in hle_net_sockets.cpp.
 
 #include "hle_net.hpp"
+#include "adhoc_hub_seats.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -200,8 +201,12 @@ void AdhocctlDisconnect(Runtime &rt, Context &ctx) {
 }
 } // namespace
 
+bool NetState::hub_on() const {
+    return visible_peers != 0 && adhocctl != nullptr && adhocctl->joined_room() == hub_room;
+}
+
 bool NetState::peer_visible(const adhoc::Mac &mac) const {
-    if (visible_peers == 0) return true;
+    if (!hub_on()) return true;
     const auto &peers = adhocctl->peers();
     if (std::none_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return p.mac == mac; })) {
         return true; // not (yet) a member: left to the game, as before
@@ -236,7 +241,24 @@ bool NetState::hub_take(const adhoc::Mac &source, const std::uint8_t *data, std:
         std::copy(data + 14, data + 20, it->second.target.begin());
         it->second.has_target = std::any_of(it->second.target.begin(), it->second.target.end(), [](std::uint8_t b) { return b != 0; });
     }
-    it->second.page = length >= 21 ? data[20] : 0;
+    it->second.seats.clear();
+    it->second.peek.clear();
+    if (length >= 41) { // the hosts its open board lists
+        const std::size_t n = std::min<std::size_t>(data[40], adhoc::hub::kMaxSeats);
+        for (std::size_t i = 0; i < n && length >= 41 + 6 * (i + 1); ++i) {
+            adhoc::Mac m{};
+            std::copy(data + 41 + 6 * i, data + 47 + 6 * i, m.begin());
+            it->second.peek.push_back(m);
+        }
+    }
+    if (length >= 22) { // a host's seats
+        const std::size_t n = std::min<std::size_t>(data[21], adhoc::hub::kMaxSeats);
+        for (std::size_t i = 0; i < n && length >= 22 + 6 * (i + 1); ++i) {
+            adhoc::Mac m{};
+            std::copy(data + 22 + 6 * i, data + 28 + 6 * i, m.begin());
+            it->second.seats.push_back(m);
+        }
+    }
     return true;
 }
 
@@ -264,11 +286,12 @@ void NetState::prune_unsure(std::uint64_t now_us) {
 
 void NetState::hub_update(std::uint64_t now_us) {
     if (visible_peers == 0 || adhocctl == nullptr) return;
-    if (adhocctl->state() != adhoc::State::Connected) {
+    if (adhocctl->state() != adhoc::State::Connected || !hub_on()) {
         hub_peers.clear();
         hub_shown.clear();
         hub_joined_us = hub_last_said_us = 0;
         hub_settled = false;
+        hub_seats.clear();
         return;
     }
     if (hub_joined_us == 0) {
@@ -288,7 +311,7 @@ void NetState::hub_update(std::uint64_t now_us) {
     }
     if (now_us - hub_last_said_us >= kHubSayEvery) {
         hub_last_said_us = now_us;
-        std::vector<std::uint8_t> m(21, 0);
+        std::vector<std::uint8_t> m(41 + 6 * adhoc::hub::kMaxSeats, 0);
         std::copy(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), m.begin());
         m[4] = kHubSeniority;
         m[5] = 1;
@@ -297,11 +320,15 @@ void NetState::hub_update(std::uint64_t now_us) {
         m[12] = hub_settled ? 1 : 0;
         m[13] = hub_quest_flags;
         if (hub_has_target) std::copy(hub_target.begin(), hub_target.end(), m.begin() + 14);
-        m[20] = hub_page;
+        m[21] = static_cast<std::uint8_t>(hub_seats.size());
+        for (std::size_t i = 0; i < hub_seats.size(); ++i) std::copy(hub_seats[i].begin(), hub_seats[i].end(), m.begin() + 22 + 6 * i);
+        const std::size_t peeks = std::min(hub_peek.size(), adhoc::hub::kMaxSeats);
+        m[40] = static_cast<std::uint8_t>(peeks);
+        for (std::size_t i = 0; i < peeks; ++i) std::copy(hub_peek[i].begin(), hub_peek[i].end(), m.begin() + 41 + 6 * i);
         if (host_outbox.size() >= 64) host_outbox.erase(host_outbox.begin());
         host_outbox.push_back({std::move(m), std::nullopt});
     }
-    // The ranking: this player and the settled players it heard, oldest first; the game sees the others of its group.
+    // The ranking: this player and the settled players it heard, oldest first.
     std::vector<std::pair<std::uint64_t, adhoc::Mac>> ranked;
     std::vector<adhoc::Mac> shown;
     if (hub_settled) {
@@ -310,83 +337,43 @@ void NetState::hub_update(std::uint64_t now_us) {
             if (p.settled) ranked.emplace_back(p.joined_us, m);
         }
         std::sort(ranked.begin(), ranked.end());
-        // No fixed groups: the game sees only the players of this player's quest, and at the quest board some hosts.
-        // A player that joined a quest (its target: that host) and that host see each other, and so do the players
-        // of the same quest; a host takes the first visible_peers of them by seniority. A player at the board
-        // (kAdhocHubBrowsing) is given hosts with room, oldest browser first, from its page on, and those hosts see it
-        // too, so that its board lists their quests. Every player computes the same, so it is mutual.
-        const auto target_of = [&](const adhoc::Mac &m) -> const adhoc::Mac * {
-            if (m == mac) return hub_has_target ? &hub_target : nullptr;
-            const auto it = hub_peers.find(m);
-            return it != hub_peers.end() && it->second.has_target ? &it->second.target : nullptr;
-        };
-        const auto flags_of = [&](const adhoc::Mac &m) -> std::uint8_t {
-            if (m == mac) return hub_quest_flags;
-            const auto it = hub_peers.find(m);
-            return it != hub_peers.end() ? it->second.quest_flags : 0;
-        };
-        const auto page_of = [&](const adhoc::Mac &m) -> std::uint8_t {
-            if (m == mac) return hub_page;
-            const auto it = hub_peers.find(m);
-            return it != hub_peers.end() ? it->second.page : 0;
-        };
-        const auto is_ranked = [&](const adhoc::Mac &m) {
-            return std::any_of(ranked.begin(), ranked.end(), [&](const auto &e) { return e.second == m; });
-        };
-        // A cancelled host can still be targeted until the next peer update.
-        // Hosting takes precedence over an old target when roles change.
-        const auto hosting = [&](const adhoc::Mac &m) {
-            return (flags_of(m) & Runtime::kAdhocHubHosting) != 0;
-        };
-        const auto party_of = [&](const adhoc::Mac &host) {
-            std::vector<adhoc::Mac> party;
-            for (const auto &entry : ranked) { // oldest first
-                const adhoc::Mac *t = target_of(entry.second);
-                if (t != nullptr && *t == host && !hosting(entry.second) && party.size() < visible_peers) {
-                    party.push_back(entry.second);
+        // Parties, owned by their host (adhoc_hub_seats.hpp): the game sees only the players of this player's party.
+        const bool hosting = (hub_quest_flags & Runtime::kAdhocHubHosting) != 0;
+        if (hosting) {
+            std::vector<adhoc::Mac> askers; // oldest first
+            for (const auto &entry : ranked) {
+                const auto it = hub_peers.find(entry.second);
+                if (it == hub_peers.end() || !it->second.has_target || it->second.target != mac) continue;
+                const std::uint8_t f = it->second.quest_flags;
+                if ((f & Runtime::kAdhocHubHosting) == 0 && (f & Runtime::kAdhocHubInParty) != 0) {
+                    askers.push_back(entry.second);
                 }
             }
-            return party;
-        };
-        const auto in_party = [&](const adhoc::Mac &m) {
-            const adhoc::Mac *t = target_of(m);
-            if (t == nullptr || hosting(m) || !is_ranked(*t) || !hosting(*t)) return false;
-            const auto party = party_of(*t);
-            return std::find(party.begin(), party.end(), m) != party.end();
-        };
-        // The board: hosts by seniority, each with the room its party leaves; browsers oldest first.
-        std::vector<adhoc::Mac> hosts;
-        std::map<adhoc::Mac, std::size_t> free_places;
-        for (const auto &entry : ranked) {
-            if (!hosting(entry.second)) continue;
-            hosts.push_back(entry.second);
-            const std::size_t party = party_of(entry.second).size();
-            free_places[entry.second] = party < visible_peers ? visible_peers - party : 0;
-        }
-        std::map<adhoc::Mac, std::vector<adhoc::Mac>> board; // browser -> its hosts, host -> its browsers
-        for (const auto &entry : ranked) {
-            const adhoc::Mac &b = entry.second;
-            const std::uint8_t f = flags_of(b);
-            if ((f & Runtime::kAdhocHubBrowsing) == 0 || (f & Runtime::kAdhocHubHosting) != 0 || in_party(b) || hosts.empty()) continue;
-            const std::size_t start = (static_cast<std::size_t>(page_of(b)) * visible_peers) % hosts.size();
-            for (std::size_t k = 0; k < hosts.size() && board[b].size() < visible_peers; ++k) {
-                const adhoc::Mac &h = hosts[(start + k) % hosts.size()];
-                if (h == b || free_places[h] == 0) continue;
-                --free_places[h];
-                board[b].push_back(h);
-                board[h].push_back(b);
-            }
-        }
-        if (in_party(mac)) {
-            const adhoc::Mac &host = *target_of(mac);
-            shown.push_back(host);
-            for (const adhoc::Mac &m : party_of(host)) {
-                if (m != mac) shown.push_back(m);
-            }
+            hub_seats = adhoc::hub::seat(hub_seats, askers, std::min(visible_peers, adhoc::hub::kMaxSeats));
         } else {
-            if ((hub_quest_flags & Runtime::kAdhocHubHosting) != 0) shown = party_of(mac); // the players of its quest
-            for (const adhoc::Mac &m : board[mac]) shown.push_back(m);
+            hub_seats.clear();
         }
+        const auto host = hub_has_target ? hub_peers.find(hub_target) : hub_peers.end();
+        const bool host_ok = host != hub_peers.end() && host->second.settled &&
+                             (host->second.quest_flags & Runtime::kAdhocHubHosting) != 0;
+        shown = adhoc::hub::shown(mac, hosting, hub_seats, hub_has_target ? &hub_target : nullptr,
+                                  host_ok ? &host->second.seats : nullptr);
+        // An open board: this player's game sees the hosts it lists, and a host sees the players whose open board lists
+        // it (oldest first, while it has room after its party), so that it can answer when they pick its quest.
+        for (const adhoc::Mac &m : hub_peek) {
+            if (shown.size() >= visible_peers) break;
+            if (member(m) && std::find(shown.begin(), shown.end(), m) == shown.end()) shown.push_back(m);
+        }
+        if (hosting) {
+            for (const auto &entry : ranked) {
+                if (shown.size() >= visible_peers) break;
+                const auto it = hub_peers.find(entry.second);
+                if (it == hub_peers.end() || std::find(it->second.peek.begin(), it->second.peek.end(), mac) == it->second.peek.end()) continue;
+                if (std::find(shown.begin(), shown.end(), entry.second) == shown.end()) shown.push_back(entry.second);
+            }
+        }
+    } else {
+        hub_seats.clear();
     }
     hub_shown = shown;
     std::string line = "me " + hub_mac_text(mac) + (hub_settled ? "" : " (settling)") + ", server list (" +
@@ -625,12 +612,26 @@ void Runtime::set_adhoc_message_handler(AdhocMessageHandler handler) { hle::net_
 
 void Runtime::set_adhoc_visible_peers(std::size_t count) { hle::net_state(*this).visible_peers = count; }
 
-void Runtime::set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target, std::uint8_t page) {
+void Runtime::set_adhoc_hub_room(std::string_view code) { hle::net_state(*this).hub_room = adhoc::normalize_room_code(code); }
+
+bool Runtime::adhoc_hub_on() { return hle::net_state(*this).hub_on(); }
+
+void Runtime::set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target) {
     auto &s = hle::net_state(*this);
     s.hub_quest_flags = flags;
     s.hub_has_target = target != nullptr;
     if (target != nullptr) s.hub_target = *target;
-    s.hub_page = page;
+}
+
+void Runtime::set_adhoc_hub_peek(const std::vector<std::array<std::uint8_t, 6>> &hosts) {
+    auto &s = hle::net_state(*this);
+    s.hub_peek = hosts;
+    if (hosts.empty()) s.game_inbox.clear(); // the board is closed: its answers are not for the next one
+}
+
+void Runtime::give_adhoc_datagram(const std::array<std::uint8_t, 6> &source, std::vector<std::uint8_t> datagram) {
+    auto &inbox = hle::net_state(*this).game_inbox;
+    adhoc::hub::push_latest(inbox, hle::NetState::Given{source, std::move(datagram), now_us()}, 32);
 }
 
 void Runtime::set_adhoc_send_observer(AdhocSendObserver observer) { hle::net_state(*this).send_observer = observer; }

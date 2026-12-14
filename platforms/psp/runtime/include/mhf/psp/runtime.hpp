@@ -223,17 +223,28 @@ public:
     // datagrams, its peer list, its broadcasts); the others are "hidden", and only the game program's messages
     // reach them. 0: every player is shown. adhoc_peer_hidden() says whether a player of the group is one of those.
     void set_adhoc_visible_peers(std::size_t count);
+    // The room whose halls the above applies in ("" the public halls, the default); in the halls of any other room every
+    // player is shown. adhoc_hub_on() says whether it applies to the group joined last.
+    void set_adhoc_hub_room(std::string_view code);
+    [[nodiscard]] bool adhoc_hub_on();
     // Sees each datagram the game sends (before it goes out), e.g. to keep a copy of one the game sends only once.
     // Each datagram the game sends, with the player it goes to (ff:ff:ff:ff:ff:ff for all), before it leaves.
     using AdhocSendObserver = void (*)(Runtime &, const std::array<std::uint8_t, 6> &destination, std::span<const std::uint8_t> datagram);
     void set_adhoc_send_observer(AdhocSendObserver observer);
     [[nodiscard]] bool adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac);
     // --hall-hub quests: this player's quest state, said to every player of the hall with its seniority. kAdhocHubHosting:
-    // it posted a quest; kAdhocHubInParty: it joined one, its target (a host's MAC, or nullptr) the host;
-    // kAdhocHubBrowsing: it stands at the quest board, and the game is shown up to 3 hosts from page * 3 on, so that the
-    // board lists their quests.
-    static constexpr std::uint8_t kAdhocHubHosting = 1, kAdhocHubInParty = 2, kAdhocHubBrowsing = 4;
-    void set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target, std::uint8_t page = 0);
+    // it posted a quest, and gives seats to the players asking for it; kAdhocHubInParty: it asked to join the quest of
+    // its target (a host's MAC, or nullptr). The game sees only the players of the party this player has a seat in
+    // (adhoc_hub_seats.hpp).
+    static constexpr std::uint8_t kAdhocHubHosting = 1, kAdhocHubInParty = 2;
+    void set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target);
+    // --hall-hub: the hosts whose quests this player's open board lists (main.cpp): its game sees them, and they see
+    // it while they have room after their party (said to the hall with its seniority), so that they can answer when
+    // it picks their quest. No seat is taken. Up to the visible count with its party's players.
+    void set_adhoc_hub_peek(const std::vector<std::array<std::uint8_t, 6>> &hosts);
+    // --hall-hub: gives the game, at its next receive on its own socket, `datagram` as if `source` (a player of the hall
+    // it may not see) sent it. The quest board's answers of hosts the game does not see (main.cpp).
+    void give_adhoc_datagram(const std::array<std::uint8_t, 6> &source, std::vector<std::uint8_t> datagram);
     [[nodiscard]] std::string adhoc_server();
     [[nodiscard]] bool adhoc_server_pending();
     // Prints the PSP threads and what they wait for to stderr (debugging hangs).

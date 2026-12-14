@@ -50,7 +50,8 @@ def main():
                     "--hook", "mh_supply_box_update", "--hook", "mh_smithy_create_list_update",
                     "--hook", "mh_smithy_improve_list_update", "--hook", "mh_smithy_panel_draw",
                     "--hook", "mh_smithy_model_update", "--hook", "mh_draw_wait",
-                    "--hook", "mh_intro_title_screen"], check=True)
+                    "--hook", "mh_intro_title_screen", "--hook", "mh_log_line", "--hook", "mh_log_line_b",
+                    "--hook", "mh_log_line_c", "--hook", "mh_log_line_d", "--hook", "mh_format"], check=True)
     print(f"\nGenerated code: {generated}\nConfigure with: cmake --preset <preset> -DMHF_MHFU_GENERATED={generated}")
 
 
