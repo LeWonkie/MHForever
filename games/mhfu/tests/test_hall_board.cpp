@@ -12,12 +12,13 @@ int main() {
     MHF_CHECK(Board::page(0, 3).last == 0);
     MHF_CHECK(Board::page(1, 3).next == 0);
     const hall::Mac host{2, 0, 0, 0, 0, 1}, client{2, 0, 0, 0, 0, 2};
-    std::array<std::uint8_t, 219> packet{};
+    std::array<std::uint8_t, 798> packet{};
     packet[4] = 1;
     packet[6] = 0x66;
     auto check = [&](std::size_t size, std::uint8_t op, std::uint8_t version, M expected) {
         packet[5] = version;
         packet[7] = op;
+        packet[8] = static_cast<std::uint8_t>((size - 24) >> 8);
         packet[9] = static_cast<std::uint8_t>(size - 24);
         auto data = std::span(packet).first(size);
         MHF_CHECK(Board::classify(data, host, client) == expected);
@@ -35,8 +36,17 @@ int main() {
     std::copy(host.begin(), host.end(), packet.begin() + 26);
     check(119, 2, 16, M::listing);
     std::copy(host.begin(), host.end(), packet.begin() + 27);
-    check(218, 5, 2, M::party);
+    for (std::uint8_t members = 1; members <= 4; ++members) {
+        packet[24] = members;
+        check(25u + 193u * members, 5, 2, M::party);
+    }
+    packet[24] = 3;
+    check(411, 5, 2, M::none);
+    packet[24] = 2;
+    packet[27] ^= 1;
+    check(411, 5, 2, M::none);
+    packet[27] ^= 1;
     packet[14] ^= 1;
-    check(218, 5, 2, M::none);
+    check(411, 5, 2, M::none);
     return mhf::test::finish("test_hall_board");
 }

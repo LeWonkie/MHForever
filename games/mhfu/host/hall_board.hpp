@@ -26,8 +26,12 @@ struct Board {
         if (d[7] == 2 && d[5] == 16 && d.size() == 119 &&
             std::equal(source.begin(), source.end(), d.begin() + 26)) return Message::listing;
         if (d[7] == 5 && d[5] == 1 && d.size() == 24) return Message::details;
-        if (d[7] == 5 && d[5] == 2 && d.size() == 218 &&
-            std::equal(source.begin(), source.end(), d.begin() + 27)) return Message::party;
+        if (d[7] == 5 && d[5] == 2 && d.size() >= 25) {
+            const auto members = d[24];
+            // After the count, the native reply carries 193 bytes per member, host first.
+            if (members >= 1 && members <= 4 && d.size() == 25u + 193u * members &&
+                std::equal(source.begin(), source.end(), d.begin() + 27)) return Message::party;
+        }
         return Message::none;
     }
 };
