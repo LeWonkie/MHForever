@@ -777,7 +777,8 @@ std::vector<std::uint8_t> hub_message(std::uint8_t type, std::size_t size) {
 // and the lobby's queue are gone with it: the figurants are forgotten, and nothing of theirs is touched any more (the
 // hooks below run in the executable, in quests too; seen on socom.cc: 4 of 5 games crashed as the quest started).
 bool hub_in_lobby(Runtime &rt) {
-    const mhf::psp::Program *overlay = rt.active_overlay_at(*region::mh_lobby_player_queue_ptr);
+    // The queue pointer is outside the overlay's code range.
+    const mhf::psp::Program *overlay = rt.active_overlay_at(*region::mh_lobby_player_arrive);
     const bool in_lobby = overlay != nullptr && std::string_view(overlay->name).ends_with("_ovl_lobby_task");
     // The quest state lasts through the quest: the party's players keep seeing each other there (its datagrams, the
     // game's broadcasts). It is forgotten once back in the hall. (Forgotten as the hall was left, the party saw nobody
