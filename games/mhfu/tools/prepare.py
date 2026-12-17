@@ -21,11 +21,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 
 
 def tool(build, name):
-    for sub in ("games/mhfu", "platforms/psp", ""):
-        for suffix in ("", ".exe"):
-            path = os.path.join(build, sub, name + suffix)
-            if os.path.exists(path):
-                return path
+    # Keep single-config builds first. Visual Studio puts each tool in
+    # its own Release directory below the module, not below the build root.
+    for config in ("", "Release"):
+        for sub in ("games/mhfu", "platforms/psp", ""):
+            for suffix in ("", ".exe"):
+                path = os.path.join(build, sub, config, name + suffix)
+                if os.path.isfile(path):
+                    return path
     sys.exit(f"error: {name} not found under {build}; build the tools first")
 
 

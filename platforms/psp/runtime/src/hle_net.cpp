@@ -612,11 +612,14 @@ std::span<const adhoc::Mac> Runtime::adhoc_hub_owned_seats() {
 
 void Runtime::set_adhoc_send_observer(AdhocSendObserver observer) { hle::net_state(*this).send_observer = observer; }
 
-bool Runtime::adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac) {
+bool Runtime::adhoc_peer_present(const std::array<std::uint8_t, 6> &mac) {
     const hle::NetState &s = hle::net_state(*this);
     const auto &peers = s.adhocctl->peers();
-    const bool member = std::any_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return p.mac == mac; });
-    return member && !s.peer_visible(mac);
+    return std::any_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return p.mac == mac; });
+}
+
+bool Runtime::adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac) {
+    return adhoc_peer_present(mac) && !hle::net_state(*this).peer_visible(mac);
 }
 
 void Runtime::pump_adhoc_messages() { hle::net_pump_host_messages(*this, hle::net_state(*this)); }

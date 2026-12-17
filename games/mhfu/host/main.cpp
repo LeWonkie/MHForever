@@ -367,37 +367,47 @@ void show_hall_change_equipment(psprecomp::GuestMemory &m) {
     }
 }
 
+// Validate the full layout before changing any ObjManager table.
+bool map_slot_memory(psprecomp::GuestMemory &m, std::uint32_t objects, std::uint32_t slot, std::uint32_t block) {
+    constexpr std::uint32_t extent = kObjResourceFiles + 2 * 6 * kModelPieces;
+    if (objects == 0 || slot < kStagingSlot || slot > kFigurantSlot || block == 0 ||
+        !m.contains(objects, extent) || !m.contains(block, kStagingBlockSize)) return false;
+
+    std::array<std::uint32_t, kModelPieces> sizes{};
+    std::uint32_t remaining = kStagingBlockSize;
+    for (std::uint32_t piece = 0; piece < kModelPieces; ++piece) {
+        const auto source = objects + kObjMapEntries + piece * 8;
+        if (m.load8(source) != 1) return false;
+        const auto size = m.load32(source + 4);
+        if (size == 0 || size > remaining) return false;
+        // The block and all previous allocations are multiples of 64.
+        static_assert(kStagingBlockSize % 64 == 0);
+        remaining -= (size + 63u) & ~63u;
+        sizes[piece] = size;
+    }
+
+    std::uint32_t at = block;
+    for (std::uint32_t piece = 0; piece < kModelPieces; ++piece) {
+        const auto size = sizes[piece];
+        const std::uint32_t entry = slot * kModelPieces + piece;
+        m.store8(objects + kObjMapEntries + entry * 8, 1);
+        m.store32(objects + kObjMapEntries + entry * 8 + 4, size);
+        m.store32(objects + kObjResourceAddresses + entry * 4, at);
+        m.store32(objects + kObjResourceSizes + entry * 4, size);
+        m.store8(objects + kObjResourceStates + entry, 0);
+        m.store16(objects + kObjResourceFiles + entry * 2, 0xFFFF);
+        at += (size + 63u) & ~63u;
+    }
+    return true;
+}
+
 void on_lobby_model_memory_set(Runtime &rt, Context &) {
     if constexpr (kHallEquipmentMapped) {
         psprecomp::GuestMemory &m = rt.memory();
+        const auto objects = m.load32(*region::mh_obj_manager);
+        if (!map_slot_memory(m, objects, kStagingSlot, g_staging_block)) return;
         show_hall_change_equipment(m);
-        const std::uint32_t objects = m.load32(*region::mh_obj_manager);
-        if (objects == 0 || !m.contains(objects + kObjResourceFiles, 2 * 6 * kModelPieces)) return;
-        std::uint32_t total = 0;
-        for (std::uint32_t piece = 0; piece < kModelPieces; ++piece) {
-            if (m.load8(objects + kObjMapEntries + piece * 8) != 1) return; // slot 0 not in fixed memory: not set up yet
-            total += (m.load32(objects + kObjMapEntries + piece * 8 + 4) + 63u) & ~63u;
-        }
-        if (total > kStagingBlockSize) {
-            std::fprintf(stderr, "[hall-equipment] slot 0 needs 0x%X bytes, more than the staging block\n", total);
-            return;
-        }
-        if (g_staging_block == 0) return; // reserved at start (reserve_staging_block)
-        for (const auto [slot, block] : {std::pair{kStagingSlot, g_staging_block}, std::pair{5u, g_clone_block}}) {
-        if (block == 0) continue;
-        std::uint32_t at = block;
-        for (std::uint32_t piece = 0; piece < kModelPieces; ++piece) {
-            const std::uint32_t size = m.load32(objects + kObjMapEntries + piece * 8 + 4);
-            const std::uint32_t entry = slot * kModelPieces + piece;
-            m.store8(objects + kObjMapEntries + entry * 8, 1);
-            m.store32(objects + kObjMapEntries + entry * 8 + 4, size);
-            m.store32(objects + kObjResourceAddresses + entry * 4, at);
-            m.store32(objects + kObjResourceSizes + entry * 4, size);
-            m.store8(objects + kObjResourceStates + entry, 0);
-            m.store16(objects + kObjResourceFiles + entry * 2, 0xFFFF);
-            at += (size + 63u) & ~63u;
-        }
-        }
+        if (g_clone_block) map_slot_memory(m, objects, kFigurantSlot, g_clone_block);
     }
 }
 
@@ -479,26 +489,112 @@ std::vector<std::uint8_t> g_quest_posted; // this player's game's 66/06, while i
 constexpr std::uint64_t kSeatWaitFor = 10'000'000;
 std::uint64_t g_board_seen_us = 0; // when the board's guide ("Check Quest Board") was last drawn
 bool g_board_open = false;         // Square at the board opens the menu
-std::size_t g_board_page = 0;      // page chosen with Triangle before opening
+// Resume after a host, not a row number: earlier announcements may expire between openings.
+std::optional<hall::Mac> g_board_after, g_board_last_shown;
 bool g_board_guide = false;
+constexpr std::uint32_t kBoardHintBytes = 16;
+std::uint32_t g_board_hint = 0; // dedicated guest string, never borrowed from a hunter or the meal guide
 std::uint64_t g_quest_last_announced = 0;
 std::vector<hall::Mac> g_board_hosts;
 struct BoardPacket {
     hall::Mac source;
     std::uint64_t time;
     std::vector<std::uint8_t> bytes;
+    std::uint16_t ticket = 0;
 };
 std::vector<BoardPacket> g_board_pending;
 
+// Only the extended 'B' envelope uses bytes 6..7. Zero is a legacy peer.
+// Keep list and detail requests independent, even when they share a MAC.
+struct BoardQuery {
+    hall::Mac peer;
+    bool details;
+    std::uint16_t ticket;
+};
+std::vector<BoardQuery> g_board_queries, g_board_delivered;
+std::uint16_t g_board_serial = 0;
+
+auto board_query(std::vector<BoardQuery> &queries, const hall::Mac &peer, bool details) {
+    return std::find_if(queries.begin(), queries.end(), [&](const BoardQuery &q) {
+        return q.peer == peer && q.details == details;
+    });
+}
+
+void board_delivered(const BoardPacket &packet) {
+    const auto &d = packet.bytes;
+    if (d[7] != 1 && !(d[7] == 5 && d[5] == 1)) return;
+    // A queued retry must not relabel an answer to a request still being processed.
+    auto it = board_query(g_board_delivered, packet.source, d[7] == 5);
+    if (it != g_board_delivered.end()) g_board_delivered.erase(it);
+    // At most a list and a detail request for each of the 19 other hunters.
+    if (g_board_delivered.size() >= 2 * 19) g_board_delivered.erase(g_board_delivered.begin());
+    g_board_delivered.push_back({packet.source, d[7] == 5, packet.ticket});
+}
+
+std::vector<hall::Mac> board_hosts(std::uint64_t now) {
+    std::vector<hall::Mac> hosts;
+    for (const auto &q : g_hall_quests)
+        if (q.listed && now - q.last_heard_us <= kQuestHeardFor) hosts.push_back(q.host);
+    std::sort(hosts.begin(), hosts.end());
+    return hosts;
+}
+
+auto board_start(const std::vector<hall::Mac> &hosts) {
+    if (hosts.size() <= hall::Board::rows || !g_board_after) return hosts.begin();
+    const auto first = std::upper_bound(hosts.begin(), hosts.end(), *g_board_after);
+    return first == hosts.end() ? hosts.begin() : first;
+}
+
+// Show the actual interval selected by Triangle. A withdrawal can shift it off a page boundary.
+std::uint32_t board_hint(Runtime &rt, std::uint32_t fallback) {
+    if (!g_hall_hub || !g_board_hint || !rt.memory().contains(g_board_hint, kBoardHintBytes)) return fallback;
+    const auto now = rt.now_us();
+    std::size_t count = 0, before = 0;
+    for (const auto &q : g_hall_quests) {
+        if (!q.listed || now - q.last_heard_us > kQuestHeardFor) continue;
+        ++count;
+        if (g_board_after && q.host <= *g_board_after) ++before;
+    }
+    if (count <= hall::Board::rows || count > 19) return fallback;
+    if (before == count) before = 0;
+    const auto last = std::min(before + hall::Board::rows, count);
+    char text[kBoardHintBytes]{};
+    const int length = last == before + 1
+        ? std::snprintf(text, sizeof(text), "%zu/%zu", last, count)
+        : std::snprintf(text, sizeof(text), "%zu-%zu/%zu", before + 1, last, count);
+    if (length <= 0 || static_cast<std::size_t>(length) >= sizeof(text)) return fallback;
+    rt.memory().copy_in(g_board_hint, std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t *>(text), static_cast<std::size_t>(length) + 1));
+    return g_board_hint;
+}
+
+void next_board_page(std::uint64_t now) {
+    const auto hosts = board_hosts(now);
+    if (g_board_last_shown) {
+        g_board_after = g_board_last_shown;
+        g_board_last_shown.reset();
+    } else {
+        // Triangle can be pressed multiple times before Square.
+        const auto first = board_start(hosts);
+        if (hosts.end() - first > static_cast<std::ptrdiff_t>(hall::Board::rows))
+            g_board_after = first[hall::Board::rows - 1];
+        else g_board_after.reset();
+    }
+    if (board_start(hosts) == hosts.begin()) g_board_after.reset();
+}
+
 void set_board_open(Runtime &rt, bool open) {
     if (!open) g_board_pending.clear();
+    g_board_queries.clear();
     g_board_hosts.clear();
-    if (open && !g_hall_quests.empty()) {
-        std::vector<hall::Mac> hosts;
-        for (const auto &q : g_hall_quests) if (q.listed && rt.now_us() - q.last_heard_us <= kQuestHeardFor) hosts.push_back(q.host);
-        std::sort(hosts.begin(), hosts.end());
-        const auto page = hall::Board::page(hosts.size(), g_board_page);
-        g_board_hosts.assign(hosts.begin() + page.first, hosts.begin() + page.last);
+    if (open) {
+        const auto hosts = board_hosts(rt.now_us());
+        const auto first = board_start(hosts);
+        if (first == hosts.begin()) g_board_after.reset();
+        const auto count = std::min<std::size_t>(hall::Board::rows, hosts.end() - first);
+        g_board_hosts.assign(first, first + count);
+        g_board_last_shown.reset();
+        if (!g_board_hosts.empty()) g_board_last_shown = g_board_hosts.back();
     }
     g_board_open = open;
     hub_log("[hub] quest board %s: %zu host(s) on page\n", open ? "opened" : "closed", g_board_hosts.size());
@@ -565,7 +661,7 @@ void log_departure_member(Runtime &rt, const hall::Mac &target) {
 std::uint32_t own_row(psprecomp::GuestMemory &m) {
     if (!region::mh_hall_local_mac) return 0;
     const std::uint32_t table = m.load32(*region::mh_peer_table_ptr);
-    if (table == 0) return 0;
+    if (!table || !m.contains(table, 0xEE4) || !m.contains(*region::mh_hall_local_mac, 6)) return 0;
     std::array<std::uint8_t, 6> self{};
     m.copy_out(*region::mh_hall_local_mac, self);
     const std::int8_t count = static_cast<std::int8_t>(m.load8(table + 0xEE3));
@@ -585,13 +681,18 @@ void quest_state_changed(Runtime &rt) {
 }
 void quest_forget(Runtime &rt) {
     g_quest_join_pending = false;
+    g_quest_target = {};
+    g_quest_target_since_us = 0;
+    g_board_guide = false;
     g_departure_members.clear();
     g_departure_committed_at.reset();
     g_quest_departing = false;
     g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
     g_quest_posted.clear();
     g_hall_quests.clear();
-    g_board_page = 0;
+    g_board_delivered.clear();
+    g_board_after.reset();
+    g_board_last_shown.reset();
     if (g_board_open) set_board_open(rt, false);
     g_board_seen_us = 0;
     quest_state_changed(rt);
@@ -611,9 +712,10 @@ void on_board_join_result(Runtime &rt, Context &ctx) {
     quest_state_changed(rt);
 }
 
-bool board_host(const hall::Mac &mac) {
+bool board_host(Runtime &rt, const hall::Mac &mac) {
+    const auto now = rt.now_us();
     return std::find(g_board_hosts.begin(), g_board_hosts.end(), mac) != g_board_hosts.end() &&
-           std::any_of(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &q) { return q.host == mac && q.listed; });
+           std::any_of(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &q) { return q.host == mac && q.listed && now - q.last_heard_us <= kQuestHeardFor; });
 }
 std::vector<std::uint8_t> hub_message(std::uint8_t type, std::size_t size);
 void announce_quest(Runtime &rt, bool available) {
@@ -631,7 +733,7 @@ bool board_incoming(Runtime &rt, const hall::Mac &source, std::span<const std::u
     using M = hall::Board::Message;
     switch (hall::Board::classify(d, source, local)) {
     case M::list: case M::details: return g_quest_hosting && !g_quest_departing;
-    case M::listing: case M::party: return g_board_open && board_host(source);
+    case M::listing: case M::party: return g_board_open && board_host(rt, source);
     default: return false;
     }
 }
@@ -645,13 +747,29 @@ void on_board_host(Runtime &rt, Context &ctx) {
     if (caller != 0x088B3EC4 && caller != 0x088B3B2C && caller != 0x088B3D7C) return;
     hall::Mac host{};
     m.copy_out(ctx.gpr[18], host);
-    if (!board_host(host) || !rt.adhoc_peer_hidden(host)) return;
+    if (!board_host(rt, host) || !rt.adhoc_peer_hidden(host)) return;
     ctx.gpr[2] = 0;
     hub_log("[board] resolved %s at %08X\n", mac_text(host).c_str(), caller);
 }
 
 void send_board(Runtime &rt, const hall::Mac &to, std::span<const std::uint8_t> d) {
     auto message = hub_message('B', d.size());
+    const bool details = d[7] == 5;
+    std::uint16_t ticket = 0;
+    if (d[7] == 1 || (details && d[5] == 1)) {
+        if (!g_board_open || !board_host(rt, to)) return;
+        auto it = board_query(g_board_queries, to, details);
+        if (it == g_board_queries.end()) {
+            if (++g_board_serial == 0) ++g_board_serial;
+            g_board_queries.push_back({to, details, g_board_serial});
+            ticket = g_board_serial;
+        } else ticket = it->ticket;
+    } else {
+        const auto it = board_query(g_board_delivered, to, details);
+        if (it != g_board_delivered.end()) ticket = it->ticket;
+    }
+    message[6] = static_cast<std::uint8_t>(ticket >> 8);
+    message[7] = static_cast<std::uint8_t>(ticket);
     std::copy(d.begin(), d.end(), message.begin() + 8);
     rt.send_adhoc_message_to(to, std::move(message));
 }
@@ -670,6 +788,7 @@ void on_board_poll(Runtime &rt, Context &ctx) {
         m.copy_in(ctx.gpr[29] + 0x2C, packet.source);
         m.store16(ctx.gpr[29] + 0x3E, static_cast<std::uint16_t>(ctx.gpr[19]));
         m.copy_in(ctx.gpr[17], std::span(packet.bytes).subspan(4));
+        board_delivered(packet);
         ctx.gpr[2] = size;
         hub_log("[board] delivered 66/%02X from %s\n", packet.bytes[7], mac_text(packet.source).c_str());
         break;
@@ -686,7 +805,7 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
                 if (!g_board_open && !g_quest_hosting && near_board) set_board_open(rt, true);
                 if (g_board_open) {
                     for (const auto &host : g_board_hosts)
-                        if (board_host(host) && rt.adhoc_peer_hidden(host)) send_board(rt, host, datagram);
+                        if (board_host(rt, host) && rt.adhoc_peer_hidden(host)) send_board(rt, host, datagram);
                 }
             } else if (sub == 2 || sub == 5) {
                 hall::Mac peer{};
@@ -709,10 +828,16 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             } else if (g_quest_in_party && !g_quest_hosting && sub == 3 && datagram.size() == 24 &&
                        std::equal(g_quest_target.begin(), g_quest_target.end(), datagram.begin() + 14)) {
                 if (!g_quest_departing) hub_log("[hub] keeping quest seats through the departure handshake\n");
+                // Native departure for this host supersedes the earlier board join task.
+                g_quest_join_pending = false;
                 g_quest_departing = true;
             }
         }
         if (family == 0x66 && sub == 0x06) { // the quest is posted
+            // Posting supersedes a pending guest request, including its late native callback.
+            g_quest_join_pending = g_quest_in_party = g_quest_has_target = false;
+            g_quest_target = {};
+            g_quest_target_since_us = 0;
             g_departure_members.clear();
             g_departure_committed_at.reset();
             g_quest_departing = false;
@@ -791,10 +916,9 @@ bool hub_in_lobby(Runtime &rt) {
         if (g_board_open) set_board_open(rt, false);
     } else if (left_hall) {
         left_hall = false;
-        if (g_quest_hosting || g_quest_in_party || g_quest_has_target) {
-            quest_forget(rt);
-            hub_log("[hub] back in the hall: quest state forgotten\n");
-        }
+        // Even a spectator can retain a board cursor or a pending native callback.
+        quest_forget(rt);
+        hub_log("[hub] back in the hall: quest state forgotten\n");
     }
     if (!in_lobby && !g_figurants.empty()) {
         hub_log("[hub] the hall is gone: %zu figurant(s) forgotten\n", g_figurants.size());
@@ -806,6 +930,14 @@ bool hub_in_lobby(Runtime &rt) {
     return in_lobby;
 }
 
+// Validate before allocating a slot or refreshing a hunter's last-heard time.
+bool valid_figurant_update(std::span<const std::uint8_t> message) {
+    if (message.size() < 8 || message[5] != 1) return false;
+    if (message[4] == kMessageAppearance) return message.size() >= 8 + kAppearancePayload;
+    // The original position packet has 16 payload bytes. Action and quest fields are optional.
+    return message[4] == kMessagePosition && message.size() >= 8 + 16;
+}
+
 void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std::span<const std::uint8_t> message) {
     if (!hub_in_lobby(rt)) return; // in a quest: figurants are only for the hall
     if (message.size() >= 8 && message[4] == kMessageQuest) {
@@ -813,6 +945,12 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
         if (message.size() == 8 && message[6] == 1) {
             // Keep the host heartbeat used by an enrolled guest until it expires.
             for (auto &q : g_hall_quests) if (q.host == source) q.listed = false;
+            std::erase_if(g_board_queries, [&](const BoardQuery &q) { return q.peer == source; });
+            // A new listing can reuse this MAC before the queue drains. Preserve inbound requests.
+            std::erase_if(g_board_pending, [&](const BoardPacket &p) {
+                if (p.source != source || p.bytes.size() < 8) return false;
+                return p.bytes[7] == 2 || (p.bytes[7] == 5 && p.bytes[5] == 2);
+            });
             return;
         }
         auto q = std::find_if(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &h) { return h.host == source; });
@@ -825,8 +963,9 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
         q->listed = true;
         return;
     }
+    if (!valid_figurant_update(message)) return;
     if (g_departure_lab && g_quest_hosting && !g_departure_committed_at && message[4] == kMessagePosition &&
-        message[5] == 1 && message.size() >= 32) {
+        message.size() >= 32) {
         observe_departure_member(rt, source, message[30]);
     }
     if (!rt.adhoc_peer_hidden(source)) return; // a player the game shows: the game has its own data
@@ -849,9 +988,9 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
     }
     Figurant &f = *it;
     f.last_heard_us = rt.now_us();
-    if (message[4] == kMessageAppearance && message.size() >= 8 + kAppearancePayload) {
+    if (message[4] == kMessageAppearance) {
         f.appearance.assign(message.begin() + 8, message.begin() + 8 + kAppearancePayload);
-    } else if (message[4] == kMessagePosition && message.size() >= 8 + 16) {
+    } else if (message[4] == kMessagePosition) {
         std::memcpy(&f.x, message.data() + 8, 4);
         std::memcpy(&f.y, message.data() + 12, 4);
         std::memcpy(&f.z, message.data() + 16, 4);
@@ -891,25 +1030,14 @@ float load_float(psprecomp::GuestMemory &m, std::uint32_t at) {
 // Slot 5's model memory (the ObjManager tables' 8 entries, sized as slot 0's) and fixed VRAM part, pointed at a
 // figurant's own blocks; the tables' states are reset so its files are loaded again into them.
 std::uint32_t g_bay_vram = 0;
-void map_slot_memory(psprecomp::GuestMemory &m, std::uint32_t objects, std::uint32_t slot, std::uint32_t block) {
-    std::uint32_t at = block;
-    for (std::uint32_t piece = 0; piece < kModelPieces; ++piece) {
-        const std::uint32_t size = m.load32(objects + kObjMapEntries + piece * 8 + 4);
-        const std::uint32_t entry = slot * kModelPieces + piece;
-        m.store8(objects + kObjMapEntries + entry * 8, 1);
-        m.store32(objects + kObjMapEntries + entry * 8 + 4, size);
-        m.store32(objects + kObjResourceAddresses + entry * 4, at);
-        m.store32(objects + kObjResourceSizes + entry * 4, size);
-        m.store8(objects + kObjResourceStates + entry, 0);
-        m.store16(objects + kObjResourceFiles + entry * 2, 0xFFFF);
-        at += (size + 63u) & ~63u;
-    }
-}
 bool point_bay(psprecomp::GuestMemory &m, std::uint32_t index) {
-    const std::uint32_t objects = m.load32(*region::mh_obj_manager);
-    if (objects == 0 || g_figurant_models == 0 || g_figurant_vram == 0) return false;
-    if (m.load8(objects + kObjMapEntries) != 1) return false; // slot 0 not in fixed memory: not set up yet
-    map_slot_memory(m, objects, kFigurantSlot, g_figurant_models + index * kStagingBlockSize);
+    if (index >= kMaxFigurants || !g_pool_used[index] || g_bay_owner >= 0) return false;
+    if (!g_figurant_models || !g_figurant_vram || !g_extra_fix_vram) return false;
+    if (!m.contains(g_figurant_models, kMaxFigurants * kStagingBlockSize) ||
+        !m.contains(g_figurant_vram, kMaxFigurants * kPlayerFixVramSize)) return false;
+    const auto objects = m.load32(*region::mh_obj_manager);
+    const auto block = g_figurant_models + index * kStagingBlockSize;
+    if (!map_slot_memory(m, objects, kFigurantSlot, block)) return false;
     g_bay_vram = g_figurant_vram + index * kPlayerFixVramSize;
     return true;
 }
@@ -919,7 +1047,8 @@ bool point_bay(psprecomp::GuestMemory &m, std::uint32_t index) {
 void show_figurant(Runtime &rt, Context &ctx, Figurant &f) {
     psprecomp::GuestMemory &m = rt.memory();
     const std::uint32_t player = f.player;
-    m.store32(player + 4, m.load32(player + 4) & ~4u);
+    const auto flags = m.load32(player + 4);
+    if (flags & 4u) m.store32(player + 4, flags & ~4u);
     m.store8(player + 0x230, std::uint8_t{0xFF});
     const float px = load_float(m, player + 0x200), pz = load_float(m, player + 0x208);
     if (!f.placed || (px - f.x) * (px - f.x) + (pz - f.z) * (pz - f.z) > 800.0f * 800.0f) {
@@ -934,13 +1063,15 @@ void show_figurant(Runtime &rt, Context &ctx, Figurant &f) {
         // The handler sets the target and heading, the velocity to get there (0x088D64E0) and the action; the lobby's
         // remote move (0x09AAE308) then walks the hunter and animates it.
         const std::uint32_t message = figurant_entry(f) + 0xD0;
-        for (std::uint32_t b = 0; b < 0x20; ++b) m.store8(message + b, 0);
-        store_float(m, message + 0x0C, f.x);
-        store_float(m, message + 0x10, f.z);
-        m.store16(message + 0x14, f.heading);
-        m.store8(message + 0x17, f.action_group);
-        m.store8(message + 0x18, f.action_sub);
-        m.store8(message + 0x19, f.run_flag);
+        std::array<std::uint8_t, 0x20> payload{};
+        std::memcpy(payload.data() + 0x0C, &f.x, 4);
+        std::memcpy(payload.data() + 0x10, &f.z, 4);
+        payload[0x14] = static_cast<std::uint8_t>(f.heading);
+        payload[0x15] = static_cast<std::uint8_t>(f.heading >> 8);
+        payload[0x17] = f.action_group;
+        payload[0x18] = f.action_sub;
+        payload[0x19] = f.run_flag;
+        m.copy_in(message, payload);
         Context call = ctx;
         call.gpr[4] = player;
         call.gpr[5] = message;
@@ -960,11 +1091,13 @@ void hub_frame(Runtime &rt, Context &ctx) {
     if (queue == 0 || manager == 0 || game == 0 || !m.contains(manager + 12, 24)) return;
     static std::uint32_t frame = 0;
     ++frame;
+    static const bool trace = std::getenv("MHF_HUB_TRACE") != nullptr;
     // This player, for the hidden others.
-    const std::uint32_t self = m.load32(manager + 12 + m.load8(game + 0x28) * 4u);
-    if (self != 0 && m.contains(self, 0x240) && frame % 4 == 0) {
+    const auto local_slot = frame % 4 == 0 && m.contains(game, 0x29) ? m.load8(game + 0x28) : 6;
+    const auto self = local_slot < 6 ? m.load32(manager + 12 + local_slot * 4u) : 0u;
+    if (self != 0 && m.contains(self, 0x10FC)) {
         std::vector<std::uint8_t> p = hub_message(kMessagePosition, 24);
-        for (std::uint32_t b = 0; b < 12; ++b) p[8 + b] = m.load8(self + 0x40 + b); // the local hunter moves at +0x40
+        m.copy_out(self + 0x40, std::span(p).subspan(8, 12)); // the local hunter moves at +0x40
         const std::uint16_t heading = static_cast<std::uint16_t>(m.load32(self + 0x1F4));
         std::memcpy(p.data() + 20, &heading, 2);
         p[24] = m.load8(self + 0x298); // the lobby action (group, sub) and the flag a hall position message carries
@@ -983,10 +1116,10 @@ void hub_frame(Runtime &rt, Context &ctx) {
             hub_log("[hub] own row: quest state %02X, host %02X, type %02X\n", p[30], p[29], p[28]);
         }
         // Research (MHF_HUB_TRACE): the rows of the players this game sees, as the game itself fills them.
-        if (static const bool trace = std::getenv("MHF_HUB_TRACE") != nullptr; trace && frame % 60 == 0) {
+        if (trace && frame % 60 == 0) {
             static std::string last_rows;
             std::string rows;
-            if (const std::uint32_t table = m.load32(*region::mh_peer_table_ptr); table != 0) {
+            if (const std::uint32_t table = m.load32(*region::mh_peer_table_ptr); table && m.contains(table, 0xEE4)) {
                 const std::int8_t count = static_cast<std::int8_t>(m.load8(table + 0xEE3));
                 for (std::int32_t i = 0; i < count && i < 4; ++i) {
                     const std::uint32_t e = table + 0x57C + 0xC8u * static_cast<std::uint32_t>(i);
@@ -1030,10 +1163,16 @@ void hub_frame(Runtime &rt, Context &ctx) {
     const std::uint64_t now = rt.now_us();
     if (g_quest_hosting && !g_quest_departing && now - g_quest_last_announced >= 750'000) announce_quest(rt, true);
     std::erase_if(g_hall_quests, [&](const HallQuest &q) { return now - q.last_heard_us > kQuestHeardFor; });
+    // A departing host withdraws the listing but remains a member during the handshake.
+    if (g_quest_has_target && g_quest_departing && !rt.adhoc_peer_present(g_quest_target)) {
+        g_quest_departing = g_quest_join_pending = g_quest_has_target = g_quest_in_party = false;
+        quest_state_changed(rt);
+        hub_log("[hub] departure host disconnected\n");
+    }
     if (g_quest_has_target && !g_quest_departing) { // its host no longer says its quest: it is over
         const bool heard = std::any_of(g_hall_quests.begin(), g_hall_quests.end(), [](const HallQuest &q) { return q.host == g_quest_target; });
         if (!heard && now - g_quest_target_since_us > kQuestHeardFor) {
-            g_quest_has_target = g_quest_in_party = false;
+            g_quest_join_pending = g_quest_has_target = g_quest_in_party = false;
             quest_state_changed(rt);
             hub_log("[hub] the quest joined is no longer said: left it\n");
         }
@@ -1047,33 +1186,35 @@ void hub_frame(Runtime &rt, Context &ctx) {
         set_board_open(rt, false);
     }
     // Asked to join a quest and given no seat (its host's party is full): the request is given up.
-    if (g_quest_in_party && g_quest_has_target && rt.adhoc_peer_hidden(g_quest_target) && now - g_quest_target_since_us > kSeatWaitFor) {
-        g_quest_in_party = g_quest_has_target = false;
+    if (!g_quest_departing && g_quest_in_party && g_quest_has_target && rt.adhoc_peer_hidden(g_quest_target) &&
+        now - g_quest_target_since_us > kSeatWaitFor) {
+        g_quest_join_pending = g_quest_in_party = g_quest_has_target = false;
         quest_state_changed(rt);
         hub_log("[hub] no seat in the quest of %s: request given up\n", mac_text(g_quest_target).c_str());
     }
     rt.pump_adhoc_messages();
+    // Incoming packets may have refreshed last_heard_us during the pump.
+    const auto received_at = rt.now_us();
     const std::uint32_t slots = manager + 12;
     const std::uint32_t bay_player = m.load32(slots + kFigurantSlot * 4);
     const std::uint32_t queue_kind = m.load32(queue);
     for (auto it = g_figurants.begin(); it != g_figurants.end();) {
         Figurant &f = *it;
-        const bool silent = rt.now_us() - f.last_heard_us > 5'000'000u;
+        const bool silent = received_at > f.last_heard_us && received_at - f.last_heard_us > 5'000'000u;
         const bool gone = silent || !rt.adhoc_peer_hidden(f.mac); // gone, or now one the game shows itself
         switch (f.stage) {
         case FigurantStage::Heard:
             if (gone) break;
             // One at a time through the bay: its memory is pointed at this figurant's, then its arrival is queued.
-            if (g_bay_owner >= 0 || bay_player != 0 || f.appearance.empty() || !f.have_position) break;
+            if (g_bay_owner >= 0 || bay_player != 0 || f.appearance.size() < kAppearancePayload || !f.have_position) break;
             if (!point_bay(m, f.index)) break;
             {
                 const std::uint32_t entry = figurant_entry(f);
-                for (std::uint32_t b = 0; b < 0xC8; ++b) m.store8(entry + b, 0);
-                for (std::uint32_t b = 0; b < 6; ++b) m.store8(entry + b, f.mac[b]);
-                for (std::uint32_t b = 0; b < 0x12; ++b) m.store8(entry + 0x08 + b, f.appearance[0x02 + b]);
-                for (std::uint32_t b = 0; b < 0x9F && 0x16 + b < f.appearance.size(); ++b) {
-                    m.store8(entry + 0x20 + b, f.appearance[0x16 + b]);
-                }
+                std::array<std::uint8_t, 0xC8> data{};
+                std::copy(f.mac.begin(), f.mac.end(), data.begin());
+                std::copy_n(f.appearance.begin() + 0x02, 0x12, data.begin() + 0x08);
+                std::copy_n(f.appearance.begin() + 0x16, 0x9F, data.begin() + 0x20);
+                m.copy_in(entry, data);
                 Context call = ctx;
                 call.gpr[4] = queue;
                 call.gpr[5] = kFigurantSlot;
@@ -1090,6 +1231,8 @@ void hub_frame(Runtime &rt, Context &ctx) {
                 Context call = ctx;
                 call.gpr[4] = queue;
                 call.gpr[5] = kFigurantSlot;
+                // Slot 5 owns this Player. The native leave can delete it synchronously.
+                f.player = 0;
                 rt.call(call, *region::mh_lobby_player_leave);
                 f.stage = FigurantStage::Leaving;
                 hub_log("[hub] figurant %s leaves while loading\n", mac_text(f.mac).c_str());
@@ -1124,7 +1267,7 @@ void hub_frame(Runtime &rt, Context &ctx) {
             }
             break;
         case FigurantStage::Live:
-            if (frame % 300 == 0)
+            if (trace && frame % 300 == 0)
                 hub_log("[hub] figurant %s: at (%.0f, %.0f) target (%.0f, %.0f), flags %X, fade %02X, pl_id %u, in slot 5: %s\n",
                         mac_text(f.mac).c_str(), load_float(m, f.player + 0x200), load_float(m, f.player + 0x208), f.x, f.z,
                         m.load32(f.player + 4), m.load8(f.player + 0x230), m.load16(f.player + 0x1E6),
@@ -1136,6 +1279,8 @@ void hub_frame(Runtime &rt, Context &ctx) {
                 Context call = ctx;
                 call.gpr[4] = queue;
                 call.gpr[5] = kFigurantSlot;
+                // Slot 5 owns this Player. The native leave can delete it synchronously.
+                f.player = 0;
                 rt.call(call, *region::mh_lobby_player_leave);
                 g_bay_owner = static_cast<std::int32_t>(f.index);
                 f.stage = FigurantStage::Leaving;
@@ -1194,7 +1339,9 @@ void on_players_deleting(Runtime &rt, Context &ctx) {
     const std::uint32_t manager = ctx.gpr[4];
     const std::uint32_t slots = manager + 12;
     for (const Figurant &f : g_figurants) {
-        if (f.player == 0) continue;
+        // Only Live figurants have been detached from the native slots.
+        // A missing Leaving player may already have been freed by the lobby.
+        if (f.stage != FigurantStage::Live || f.player == 0) continue;
         bool in_slot = false;
         for (std::uint32_t i = 0; i < 6; ++i) in_slot = in_slot || m.load32(slots + i * 4) == f.player;
         if (in_slot) continue; // the game deletes it itself
@@ -1214,62 +1361,94 @@ void on_players_deleting(Runtime &rt, Context &ctx) {
     g_bay_owner = -1;
 }
 
+constexpr std::uint32_t kPeerCount = 0xEE3, kPeerEntries = 0x57C, kPeerEntrySize = 0xC8, kPeerEquipment = 0x40;
+// Player Info reads a private table only during the native update and draw calls.
+// Keep the network's real peers unchanged, even when the party already fills all three rows.
+constexpr std::uint32_t kPeerTableCopy = 0x12D6; // Includes LobbyNet state at +0x12D5 checked by Receive before sending.
+std::uint32_t g_peer_shadow = 0, g_peer_table_saved = 0;
+std::size_t g_player_info_page = 0;
+std::uint32_t g_member_table = 0;
+
 // The figurant's name label: the cockpit looks the name up in the game's peer table, where a figurant is not; the
 // lookup is given slot 1 (so the label is drawn) and the name and weapon type are then the figurant's own entry's.
+void mark_hall_host(Runtime &rt, Context &ctx, const Figurant *extra);
+void draw_hall_population(Runtime &rt, Context &ctx, std::int32_t x, std::int32_t y, unsigned population);
 void on_label_name_ready(Runtime &rt, Context &ctx) {
-    if (!g_hall_hub || g_figurants.empty() || !hub_in_lobby(rt)) return;
+    if (!g_hall_hub || !hub_in_lobby(rt)) return;
     const std::uint32_t player = ctx.gpr[17];
     const auto it = std::find_if(g_figurants.begin(), g_figurants.end(), [&](const Figurant &f) { return f.player == player; });
-    if (player == 0 || it == g_figurants.end()) return;
+    if (player == 0) return;
+    if (it == g_figurants.end()) {
+        mark_hall_host(rt, ctx, nullptr);
+        return;
+    }
     const std::uint32_t entry = figurant_entry(*it);
     ctx.gpr[19] = entry + 0x08;
     ctx.gpr[23] = rt.memory().load8(entry + 0x88);
+    if (it->stage == FigurantStage::Live) mark_hall_host(rt, ctx, &*it);
 }
 
 // The cockpit's member list (top right) has a row per peer of the game's table: the figurants get one each too. Its
 // frame is sized for the extra rows, and each is drawn by the game's own row function, its peer table pointed for the
 // call at a table whose entry 0 is the figurant's entry.
-std::uint32_t live_figurants() {
-    return static_cast<std::uint32_t>(std::count_if(g_figurants.begin(), g_figurants.end(),
-                                                    [](const Figurant &f) { return f.stage == FigurantStage::Live; }));
-}
+struct MemberRows {
+    std::array<const Figurant *, kMaxFigurants> extras{};
+    std::uint32_t count = 0;
+};
+hall::Roster hall_roster(psprecomp::GuestMemory &m, std::uint32_t &self, MemberRows *rows = nullptr);
+
 void on_member_rows(Runtime &rt, Context &ctx) {
-    if (!g_hall_hub || g_figurants.empty() || !hub_in_lobby(rt)) return;
-    ctx.gpr[6] += live_figurants();
+    if (!g_hall_hub || !g_member_table || g_peer_table_saved || g_figurants.empty() ||
+        !hub_in_lobby(rt) || !rt.memory().contains(g_member_table, kPeerTableCopy)) return;
+    std::uint32_t self = 0;
+    MemberRows rows;
+    hall_roster(rt.memory(), self, &rows);
+    ctx.gpr[6] += rows.count;
 }
 void on_members_done(Runtime &rt, Context &ctx) {
-    if (!g_hall_hub || g_figurants.empty() || !hub_in_lobby(rt)) return;
+    if (!g_hall_hub || !hub_in_lobby(rt)) return;
     psprecomp::GuestMemory &m = rt.memory();
     const std::uint32_t cockpit = ctx.gpr[19];
-    if (cockpit == 0 || (m.load32(cockpit + 0x528) & 0x2000) != 0) return; // the list is not drawn in that mode
+    if (g_peer_table_saved || !cockpit || !m.contains(cockpit, 0x52C) || (m.load32(cockpit + 0x528) & 0x2000) != 0) return; // the list is not drawn in that mode
     const std::uint32_t table = m.load32(*region::mh_peer_table_ptr);
     if (table == 0) return;
     const std::uint32_t sp = ctx.gpr[29];
+    if (!sp || !m.contains(sp, 0x36)) return;
     const std::int32_t x = static_cast<std::int16_t>(m.load16(sp + 0x30));
     const std::int32_t y = static_cast<std::int16_t>(m.load16(sp + 0x32));
+    std::uint32_t self = 0;
+    MemberRows rows;
+    const auto roster = hall_roster(m, self, &rows);
+    if (!self) return;
+    draw_hall_population(rt, ctx, x, y, static_cast<unsigned>(roster.count + 1));
+    if (!rows.count || !g_member_table || !m.contains(g_member_table, kPeerTableCopy)) return;
     const std::uint32_t height = m.load16(sp + 0x34);
     std::uint32_t row = ctx.gpr[18];
     // A figurant's row shows its quest as its own game's list does: the row drawer shows an icon when the row's +0xBF is
     // 3 or 4, of the colour of the quest type at the row's own +0xB3 (+0xBE picks the icon's variant). Each player sends
     // the three bytes of its own row with its position.
     // Research (MHF_HUB_TRACE): the first entry's state, as it changes.
-    static std::uint16_t last_state = 0xFFFF;
-    const std::uint16_t first_state = static_cast<std::uint16_t>(m.load8(table + 0x57C + 0xBE) << 8 | m.load8(table + 0x57C + 0xBF));
-    if (std::getenv("MHF_HUB_TRACE") != nullptr && first_state != last_state) {
-        last_state = first_state;
-        hub_log("[hub-trace] first member row state +0xBE %02X, +0xBF %02X, type +0xB3 %02X\n", first_state >> 8, first_state & 0xFF, m.load8(table + 0x57C + 0xB3));
+    static const bool trace = std::getenv("MHF_HUB_TRACE") != nullptr;
+    if (trace) {
+        static std::uint16_t last_state = 0xFFFF;
+        const std::uint16_t first_state = static_cast<std::uint16_t>(m.load8(table + 0x57C + 0xBE) << 8 | m.load8(table + 0x57C + 0xBF));
+        if (first_state != last_state) {
+            last_state = first_state;
+            hub_log("[hub-trace] first member row state +0xBE %02X, +0xBF %02X, type +0xB3 %02X\n", first_state >> 8, first_state & 0xFF, m.load8(table + 0x57C + 0xB3));
+        }
     }
-    for (const Figurant &f : g_figurants) {
-        if (f.stage != FigurantStage::Live) continue;
-        const std::uint32_t entry = figurant_entry(f);
-        const std::uint32_t fake = entry - 0x57C;
-        const std::uint8_t saved_count = m.load8(fake + 0xEE3);
-        const std::uint8_t saved_b3 = m.load8(entry + 0xB3), saved_be = m.load8(entry + 0xBE), saved_bf = m.load8(entry + 0xBF);
-        m.store8(fake + 0xEE3, 0);
-        m.store8(entry + 0xB3, f.quest_type);
-        m.store8(entry + 0xBE, f.quest_be);
-        m.store8(entry + 0xBF, f.quest_bf == 3 || f.quest_bf == 4 ? f.quest_bf : 1);
-        m.store32(*region::mh_peer_table_ptr, fake);
+    // A table based at figurant_entry - kPeerEntries would put the count
+    // inside another hunter's data or beyond the end of the entry pool.
+    m.store8(g_member_table + kPeerCount, 0);
+    for (std::uint32_t i = 0; i < rows.count; ++i) {
+        const auto &f = *rows.extras[i];
+        std::array<std::uint8_t, kPeerEntrySize> row_data;
+        m.copy_out(figurant_entry(f), row_data);
+        row_data[0xB3] = f.quest_type;
+        row_data[0xBE] = f.quest_be;
+        row_data[0xBF] = f.quest_bf == 3 || f.quest_bf == 4 ? f.quest_bf : 1;
+        m.copy_in(g_member_table + kPeerEntries, row_data);
+        m.store32(*region::mh_peer_table_ptr, g_member_table);
         Context call = ctx;
         call.gpr[4] = cockpit;
         call.gpr[5] = static_cast<std::uint32_t>(x);
@@ -1278,21 +1457,14 @@ void on_members_done(Runtime &rt, Context &ctx) {
         call.gpr[8] = 0;
         rt.call(call, *region::mh_member_list_row);
         m.store32(*region::mh_peer_table_ptr, table);
-        m.store8(fake + 0xEE3, saved_count);
-        m.store8(entry + 0xB3, saved_b3);
-        m.store8(entry + 0xBE, saved_be);
-        m.store8(entry + 0xBF, saved_bf);
         ++row;
     }
 }
 
-constexpr std::uint32_t kPeerCount = 0xEE3, kPeerEntries = 0x57C, kPeerEntrySize = 0xC8, kPeerEquipment = 0x40;
-// Player Info reads a private table only during the native update and draw calls.
-// Keep the network's real peers unchanged, even when the party already fills all three rows.
-constexpr std::uint32_t kPeerTableCopy = 0x12D6; // Includes LobbyNet state at +0x12D5 checked by Receive before sending.
-std::uint32_t g_peer_shadow = 0, g_peer_table_saved = 0;
-std::size_t g_player_info_page = 0;
-hall::Roster hall_roster(psprecomp::GuestMemory &m, std::uint32_t &self) {
+hall::Roster hall_roster(psprecomp::GuestMemory &m, std::uint32_t &self, MemberRows *rows) {
+    if (rows) rows->count = 0;
+    self = 0;
+    if (!region::mh_hall_local_mac || !m.contains(*region::mh_hall_local_mac, 6)) return {};
     const auto table = m.load32(*region::mh_peer_table_ptr);
     if (!table || !m.contains(table, kPeerTableCopy)) return {};
     const auto count = m.load8(table + kPeerCount);
@@ -1312,9 +1484,77 @@ hall::Roster hall_roster(psprecomp::GuestMemory &m, std::uint32_t &self) {
     }
     if (!self) return {};
     for (const Figurant &f : g_figurants) {
-        if (f.stage == FigurantStage::Live && f.mac != local) roster.add(f.mac, figurant_entry(f));
+        if (f.stage != FigurantStage::Live || f.mac == local) continue;
+        // Only draw the winner of each MAC, including during native handover.
+        const auto before = roster.count;
+        roster.add(f.mac, figurant_entry(f));
+        if (rows && roster.count > before) rows->extras[rows->count++] = &f;
     }
     return roster;
+}
+
+// Separate guest storage for the counter and each label. Never edit a peer entry.
+constexpr std::uint32_t kHudNameBytes = 20, kHudCounterBytes = 8;
+constexpr std::uint32_t kHallHudBytes = kHudCounterBytes + (4 + kMaxFigurants) * kHudNameBytes;
+std::uint32_t g_hall_hud = 0;
+
+void mark_hall_host(Runtime &rt, Context &ctx, const Figurant *extra) {
+    auto &m = rt.memory();
+    if (!g_hall_hub || !g_hall_hud || g_peer_table_saved || !region::mh_hall_local_mac ||
+        !m.contains(g_hall_hud, kHallHudBytes) || !m.contains(*region::mh_hall_local_mac, 6)) return;
+    const auto name = ctx.gpr[19];
+    hall::Mac mac{}, local{};
+    std::uint32_t slot = 0;
+    if (extra) {
+        if (extra->index >= kMaxFigurants || !g_pool_used[extra->index] ||
+            extra->stage != FigurantStage::Live || name != figurant_entry(*extra) + 8) return;
+        slot = 4 + extra->index;
+        mac = extra->mac;
+    } else {
+        const auto table = m.load32(*region::mh_peer_table_ptr);
+        if (!table || !m.contains(table, kPeerTableCopy)) return;
+        const auto count = m.load8(table + kPeerCount);
+        if (count > 4) return;
+        for (; slot < count; ++slot)
+            if (name == table + kPeerEntries + slot * kPeerEntrySize + 8) break;
+        if (slot == count) return;
+        m.copy_out(name - 8, mac);
+    }
+    m.copy_out(*region::mh_hall_local_mac, local);
+    const auto now = rt.now_us();
+    const bool hosting = mac == local ? g_quest_hosting && !g_quest_departing :
+        std::any_of(g_hall_quests.begin(), g_hall_quests.end(), [&](const HallQuest &q) {
+            return q.host == mac && q.listed && now - q.last_heard_us <= kQuestHeardFor;
+        });
+    if (!hosting || !m.contains(name, 18)) return;
+    std::array<std::uint8_t, kHudNameBytes> label{'*', ' '};
+    for (std::uint32_t i = 0; i < 18; ++i) {
+        label[i + 2] = m.load8(name + i);
+        if (label[i + 2] != 0) continue;
+        if (!i) return;
+        const auto address = g_hall_hud + kHudCounterBytes + slot * kHudNameBytes;
+        m.copy_in(address, label);
+        ctx.gpr[19] = address;
+        return;
+    }
+}
+
+void draw_hall_population(Runtime &rt, Context &ctx, std::int32_t x, std::int32_t y, unsigned population) {
+    auto &m = rt.memory();
+    if (!g_hall_hub || !g_hall_hud || g_peer_table_saved || !region::mh_hall_local_mac ||
+        !region::mh_font_ptr || !region::mh_font_print_at || !m.contains(g_hall_hud, kHallHudBytes) ||
+        !m.contains(*region::mh_hall_local_mac, 6) || x < 48 || x > 480 || y < 0 || y > 256) return;
+    const auto font = m.load32(*region::mh_font_ptr);
+    if (!font) return;
+    char text[kHudCounterBytes]{};
+    std::snprintf(text, sizeof(text), "%u/20", population);
+    m.copy_in(g_hall_hud, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t *>(text), sizeof(text)));
+    Context call = ctx;
+    call.gpr[4] = font;
+    call.gpr[5] = static_cast<std::uint32_t>(x - 48);
+    call.gpr[6] = static_cast<std::uint32_t>(y);
+    call.gpr[7] = g_hall_hud; // numeric literal, no format arguments
+    rt.call(call, *region::mh_font_print_at);
 }
 using Gift = hall::Gift;
 static constexpr std::uint32_t kOfferMac = 0xAD, kOfferItem = 0xB4, kOfferCat = 0x9C;
@@ -1410,7 +1650,8 @@ void receive_menu(Runtime &rt, Context &ctx, bool update) {
     const auto cockpit = ctx.gpr[4];
     std::uint32_t self = 0;
     const auto roster = hall_roster(m, self);
-    if (!self || !cockpit || !roster.count) return;
+    if (!self || !cockpit || !roster.count || !m.contains(cockpit, 0x580) ||
+        !m.contains(g_peer_shadow, kPeerTableCopy)) return;
     const auto buttons = update && !m.load8(cockpit + 0x57E) && region::mh_pad_pressed ? m.load32(*region::mh_pad_pressed) : 0u;
     const int direction = int((buttons & 0x200) != 0) - int((buttons & 0x100) != 0);
     g_receive_page = roster.page(g_receive_page, direction, nullptr);
@@ -1729,7 +1970,7 @@ void player_info_begin(Runtime &rt, Context &ctx, bool update) {
     const auto count = m.load8(table + kPeerCount);
     std::uint32_t self = 0;
     const auto roster = hall_roster(m, self);
-    if (roster.count + 1 <= count) return;
+    if (!self || roster.count + 1 <= count || !m.contains(g_peer_shadow, kPeerTableCopy)) return;
 
     // 0883A8A4 stores the selected MAC at +0x1172. Follow it if another hunter leaves.
     const bool status = m.load8(cockpit + 0x57E) == 1;
@@ -1759,7 +2000,10 @@ void on_player_info_update(Runtime &rt, Context &ctx) { player_info_begin(rt, ct
 void on_player_info_draw(Runtime &rt, Context &ctx) { player_info_begin(rt, ctx, false); }
 void on_player_info_end(Runtime &rt, Context &) {
     if (g_peer_table_saved == 0) return;
-    rt.memory().store32(*region::mh_peer_table_ptr, g_peer_table_saved);
+    // A native disconnect may already have cleared or replaced the table.
+    auto &m = rt.memory();
+    if (m.load32(*region::mh_peer_table_ptr) == g_peer_shadow)
+        m.store32(*region::mh_peer_table_ptr, g_peer_table_saved);
     g_peer_table_saved = 0;
 }
 
@@ -1867,6 +2111,15 @@ void reserve_staging_block(Runtime &rt) {
         }
         if (const auto block = rt.allocate_user_block("hall hub card", hall::Card::size + 32)) g_card_scratch = *block;
         if (const auto block = rt.allocate_user_block("hall hub peer table copy", kPeerTableCopy)) g_peer_shadow = *block;
+        g_member_table = 0;
+        if (const auto block = rt.allocate_user_block("hall member row", kPeerTableCopy)) {
+            g_member_table = *block;
+            rt.memory().copy_in(g_member_table, std::array<std::uint8_t, kPeerTableCopy>{});
+        }
+        g_board_hint = 0;
+        if (const auto block = rt.allocate_user_block("hall board range", kBoardHintBytes)) g_board_hint = *block;
+        g_hall_hud = 0;
+        if (const auto block = rt.allocate_user_block("hall population and hosts", kHallHudBytes)) g_hall_hud = *block;
         std::fprintf(stderr, "[hub] %u figurants: models 0x%08X, VRAM parts 0x%08X (0x%X free after)\n", kMaxFigurants,
                      g_figurant_models, g_figurant_vram, rt.user_free());
     }
@@ -1905,7 +2158,7 @@ void send_equipment_message(Runtime &rt) {
         std::copy(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), message.begin());
         message[4] = kMessageEquipment;
         message[5] = kMessageVersion;
-        for (std::uint32_t i = 0; i < kEquipmentEntries * kEquipmentEntrySize; ++i) message[8 + i] = m.load8(game + kGameSysEquipment + i);
+        m.copy_out(game + kGameSysEquipment, std::span(message).subspan(8));
         rt.send_adhoc_message(std::move(message));
         std::fprintf(stderr, "[hall-equipment] equipment sent to the hall (weapon %04X)\n", m.load16(game + kGameSysEquipment + 2));
     }
@@ -1914,7 +2167,7 @@ void send_equipment_message(Runtime &rt) {
 // The peer entry of `mac`, or 0.
 std::uint32_t find_peer(psprecomp::GuestMemory &m, const std::array<std::uint8_t, 6> &mac) {
     const std::uint32_t table = m.load32(*region::mh_peer_table_ptr);
-    if (table == 0 || !m.contains(table, kPeerEntries + 4 * kPeerEntrySize)) return 0;
+    if (table == 0 || !m.contains(table, kPeerCount + 1)) return 0;
     const auto count = static_cast<std::int8_t>(m.load8(table + kPeerCount));
     for (int i = 0; i < count && i < 4; ++i) {
         const std::uint32_t entry = table + kPeerEntries + static_cast<std::uint32_t>(i) * kPeerEntrySize;
@@ -1930,8 +2183,19 @@ void on_adhoc_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, st
         if (g_hall_hub && message.size() >= 8 && message[4] == 'B') {
             const auto now = rt.now_us();
             std::erase_if(g_board_pending, [&](const BoardPacket &p) { return now - p.time > 1'000'000; });
-            if (message[5] == 1 && hub_in_lobby(rt) && g_board_pending.size() < 32 && board_incoming(rt, source, message.subspan(8))) {
-                g_board_pending.push_back({source, now, {message.begin() + 8, message.end()}});
+            const auto payload = message.subspan(8);
+            if (message[5] == 1 && hub_in_lobby(rt) && board_incoming(rt, source, payload)) {
+                const auto ticket = static_cast<std::uint16_t>((message[6] << 8) | message[7]);
+                if (payload[7] == 2 || (payload[7] == 5 && payload[5] == 2)) {
+                    const auto it = board_query(g_board_queries, source, payload[7] == 5);
+                    if (it == g_board_queries.end() || (ticket && it->ticket != ticket)) return;
+                }
+                // Coalesce only byte-identical retries still awaiting delivery. Do not extend their lifetime.
+                const bool queued = std::any_of(g_board_pending.begin(), g_board_pending.end(), [&](const BoardPacket &p) {
+                    return p.source == source && p.ticket == ticket && std::equal(p.bytes.begin(), p.bytes.end(), payload.begin(), payload.end());
+                });
+                if (queued || g_board_pending.size() >= 32) return;
+                g_board_pending.push_back({source, now, {payload.begin(), payload.end()}, ticket});
                 hub_log("[board] queued 66/%02X from %s\n", message[15], mac_text(source).c_str());
             }
             return;
@@ -2239,11 +2503,12 @@ void on_hall_guide_text(Runtime &rt, Context &ctx) {
             if (!g_board_open && !g_quest_hosting && listed > hall::Board::rows) {
                 g_board_guide = true;
                 if (region::mh_pad_pressed && (gm.load32(*region::mh_pad_pressed) & 0x1000u)) {
-                    g_board_page = hall::Board::page(listed, g_board_page).next;
-                    hub_log("[board] selected page %zu\n", g_board_page + 1);
+                    next_board_page(now);
+                    hub_log("[board] advanced quest page\n");
                 }
             } else if (listed <= hall::Board::rows) {
-                g_board_page = 0;
+                g_board_after.reset();
+                g_board_last_shown.reset();
             }
         }
     }
@@ -2285,7 +2550,8 @@ void on_hall_guide_done(Runtime &rt, Context &ctx) {
         const std::uint32_t cockpit = ctx.gpr[20];
         if (texts == 0 || font == 0 || cockpit == 0) return;
         const std::uint32_t colon = meal_call(rt, ctx, *region::mh_text_get, texts, m.load16(*region::mh_guide_colon_text));
-        const std::uint32_t order = meal_call(rt, ctx, *region::mh_text_get, texts, m.load16(*text_id));
+        const auto native_text = meal_call(rt, ctx, *region::mh_text_get, texts, m.load16(*text_id));
+        const std::uint32_t order = meal ? native_text : board_hint(rt, native_text);
         constexpr std::uint32_t kLineY = 0x20; // the first line's frame is at 0x10, 16 high
         Context call = ctx;
         call.gpr[4] = font;

@@ -236,6 +236,7 @@ public:
     using AdhocSendObserver = void (*)(Runtime &, const std::array<std::uint8_t, 6> &destination, std::span<const std::uint8_t> datagram);
     void set_adhoc_send_observer(AdhocSendObserver observer);
     [[nodiscard]] bool adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac);
+    [[nodiscard]] bool adhoc_peer_present(const std::array<std::uint8_t, 6> &mac);
     // --hall-hub quests: this player's quest state, said to every player of the hall with its seniority. kAdhocHubHosting:
     // it posted a quest, and gives seats to the players asking for it; kAdhocHubInParty: it asked to join the quest of
     // its target (a host's MAC, or nullptr). The game sees only the players of the party this player has a seat in
