@@ -191,7 +191,11 @@ void PdpRecv(Runtime &rt, Context &ctx) {
     std::uint16_t port = 0;
     const std::uint32_t result = wait_for(rt, SocketProtocol::Pdp, timeout, nonblocking, [&] {
         length = static_cast<std::uint32_t>(buffer.size());
-        return s.sockets->pdp_recv(id, source, port, buffer.data(), length);
+        const auto status = s.sockets->pdp_recv(id, source, port, buffer.data(), length);
+        if (status == 0 && s.ignored_prefix && length >= s.ignored_prefix->size() &&
+            std::equal(s.ignored_prefix->begin(), s.ignored_prefix->end(), buffer.begin()))
+            return se::kWouldBlock;
+        return status;
     }, "sceNetAdhocPdpRecv", id);
     s.note_datagram('r', result, length);
     if (result == 0 && net_tracing_packets()) net_trace_packet("recv", static_cast<double>(rt.now_us()) / 1e6, id, buffer.data(), length);

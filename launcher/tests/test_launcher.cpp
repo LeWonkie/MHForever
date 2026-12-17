@@ -257,6 +257,19 @@ int main(int argc, char **argv) {
         fast_box["fastSupplyBox"] = "no";
         l.set_settings(fast_box);
         CHECK(l.state()["settings"]["fastSupplyBox"].as_bool());
+        // Both lab settings must remain opt-in and ignore non-boolean updates.
+        for (const char *key : {"hallChangeEquipment", "hallFelyneMeal"}) {
+            CHECK(!l.state()["settings"][key].as_bool(true));
+            Json lab;
+            lab[key] = true;
+            l.set_settings(lab);
+            lab[key] = "false";
+            l.set_settings(lab);
+            CHECK(l.state()["settings"][key].as_bool());
+            lab[key] = false;
+            l.set_settings(lab);
+            CHECK(!l.state()["settings"][key].as_bool(true));
+        }
         // Smithy browsing: off by default, a bool turns it on, anything else is ignored.
         CHECK(!l.state()["settings"]["smithyBrowse"].as_bool(true));
         Json smithy;

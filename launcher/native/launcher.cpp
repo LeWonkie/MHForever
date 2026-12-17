@@ -359,6 +359,8 @@ Json default_settings() {
     s["widescreen"] = false; // the 3D fills a window wider than the PSP's screen (the in-game menu changes it too)
     s["trueWeaponValues"] = false; // menus show attack and element without the game's display multipliers
     s["fastSupplyBox"] = false; // the supply box takes the next button soon after a take-out
+    s["hallFelyneMeal"] = false; // Triangle at a hall table orders a Felyne Kitchen meal (Europe only for now)
+    s["hallChangeEquipment"] = false; // the hall's Small Item Box offers Change Equipment (Europe only for now)
     s["sharpnessGauge"] = false; // how much of the sharpness colour is left, shown on the blade
     s["smithyBrowse"] = false; // the smithy's lists scroll with the R (materials) or Info panel open
     s["smithyLayout"] = false; // and with Info open, Info on the left, the list and its materials on the right
@@ -1815,7 +1817,7 @@ void Launcher::apply_settings(const std::string &disc_id, const Json &partial) {
         s["smoothTextures"] = smooth;
         s["textureFilter"] = smooth ? "linear" : "auto";
     }
-    for (const char *key : {"fullscreen", "smaa", "packMipmaps", "projectedShadows", "wholeMapShadows", "widescreen", "integerScale", "controlsHintSeen", "trueWeaponValues", "fastSupplyBox", "sharpnessGauge", "smithyBrowse", "smithyLayout",
+    for (const char *key : {"fullscreen", "smaa", "packMipmaps", "projectedShadows", "wholeMapShadows", "widescreen", "integerScale", "controlsHintSeen", "trueWeaponValues", "fastSupplyBox", "hallChangeEquipment", "hallFelyneMeal", "sharpnessGauge", "smithyBrowse", "smithyLayout",
                             "analogCamera", "mouseCamera", "hornSongs", "gatheringAssistance", "holdToGather", "skipIntro", "fucDosAudio", "fucHornTweak", "fucLaoEarlyKill", "fucFullChest",
                             "fucDrinkBuff", "fdxHoldToGather", "fdxTrueRaw", "fdxLaoEarlyKill", "fdxSnsDebuff", "fdxFileReplacer",
                             "fdxFelyneSkills", "fdxDrinkBuff", "fdxInstantSupply", "fdxOfflineTreasure"}) {
@@ -2440,6 +2442,8 @@ Launcher::LaunchPlan Launcher::plan_launch(const std::string &game_id) {
         plan.args.push_back("--true-weapon-values");
     }
     if (s["fastSupplyBox"].as_bool()) plan.args.push_back("--fast-supply-box");
+    if (s["hallChangeEquipment"].as_bool()) plan.args.push_back("--hall-change-equipment");
+    if (s["hallFelyneMeal"].as_bool()) plan.args.push_back("--hall-felyne-meal");
     if (s["sharpnessGauge"].as_bool()) plan.args.push_back("--sharpness-gauge");
     if (s["smithyBrowse"].as_bool()) {
         plan.args.push_back("--smithy-browse");

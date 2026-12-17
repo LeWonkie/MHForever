@@ -1,0 +1,24 @@
+[Unit]
+Description=MHForever local Ad Hoc pilot
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/mhf-hall-lab
+ExecStart=/opt/mhf-hall-lab/aemu_postoffice
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=8192
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

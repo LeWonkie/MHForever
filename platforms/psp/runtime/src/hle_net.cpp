@@ -407,6 +407,10 @@ void Runtime::set_adhoc_room(std::string_view code) {
 
 std::string Runtime::adhoc_room() { return hle::net_state(*this).room; }
 
+void Runtime::ignore_legacy_messages(std::array<std::uint8_t, 4> prefix) {
+    hle::net_state(*this).ignored_prefix = prefix;
+}
+
 void Runtime::set_adhoc_server(std::string_view server) {
     hle::NetState &s = hle::net_state(*this);
     const std::string text(server);

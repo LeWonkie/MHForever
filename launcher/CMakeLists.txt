@@ -315,6 +315,7 @@ endforeach()
 # The 3DS runtime, one program for every 3DS title (each title's recompiled code is a library it loads).
 if(TARGET mhf_3ds_play)
     add_custom_target(mhf_place_3ds
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:mhf_launcher>
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:mhf_3ds_play> $<TARGET_FILE_DIR:mhf_launcher>
         DEPENDS mhf_3ds_play
         COMMENT "Placing the 3DS runtime next to the launcher"

@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 
 // The state of the ad hoc networking of one Runtime, shared by the HLE of the control library (hle_net.cpp) and of the sockets
 // (hle_net_sockets.cpp). docs/08-multiplayer.md section 1.2.
@@ -44,6 +45,7 @@ struct NetState {
     std::string next_server; // Runtime::set_adhoc_server, waiting for the game to be in no hall (server_pending)
     bool server_pending = false;
     adhoc::Mac mac{};
+    std::optional<std::array<std::uint8_t, 4>> ignored_prefix;
     std::int32_t discover_status = kDiscoverNone;
     std::uint32_t discover_params = 0;
     bool discover_stopping = false;

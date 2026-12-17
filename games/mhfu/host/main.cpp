@@ -3,7 +3,7 @@
 // usage: mhfu --iso <image.iso> --exe <decrypted executable> [--trace] [--memstick <dir>]
 //             [--window] [--auto-dialogs] [--dump-frames <dir> [--dump-every N] [--dump-from S]] [--seconds S] [--quiet-overlays]
 //             [--input "<seconds>:<button>,..."] [--name <text>] [--software] [--scale N] [--fullscreen]
-//             [--texture-filter auto|linear|nearest] [--smaa] [--texture-pack <folder> [--pack-mipmaps] [--anisotropy 1|2|4|8|16]] [--fps 30..180] [--hud-size 50-100] [--widescreen] [--true-weapon-values] [--fast-supply-box]
+//             [--texture-filter auto|linear|nearest] [--smaa] [--texture-pack <folder> [--pack-mipmaps] [--anisotropy 1|2|4|8|16]] [--fps 30..180] [--hud-size 50-100] [--widescreen] [--true-weapon-values] [--fast-supply-box] [--hall-change-equipment] [--hall-felyne-meal]
 //             [--sharpness-gauge] [--extract-wiki <file>]
 //             [--smithy-browse [--smithy-layout]]
 //             [--analog-camera [--analog-camera-turn-speed 50-200] [--analog-camera-tilt-speed 50-200]]
@@ -20,6 +20,8 @@
 // (launcher/native/install/); developer builds can also point --exe at a file that matches region.toml's dev_executable.
 
 #include "gathering.hpp"
+#include "hall_staging.hpp"
+#include "hall_meal.hpp"
 #include "gathering_game_art.hpp"
 #include "data_bin.hpp"
 #include "wiki_extract.hpp"
@@ -283,7 +285,12 @@ void skip_intro(Runtime &rt) {
 
 // Hook on mh_overlay_prepare(image, size): the overlay image (header included) is already in guest memory and its
 // static initializers are about to run, so its recompiled code must become the active one for its region now.
+mhf::mhfu::HallMeal g_hall_meal;
+bool g_hall_meal_guide = false;
+
 void on_overlay_prepare(Runtime &rt, Context &ctx) {
+    g_hall_meal = {};
+    g_hall_meal_guide = false;
     const std::uint32_t image = ctx.gpr[4];
     const auto overlay_id = static_cast<std::int32_t>(rt.memory().load32(image + 4));
     const bool ok = rt.activate_overlay(overlay_id);
@@ -300,6 +307,228 @@ constexpr std::uint8_t kFastSupplyBoxFrames = 2;          // what is left of it:
 
 // Hook on mh_supply_box_update(?, Player*), before the game counts the cooldown down.
 std::atomic<bool> g_fast_supply_box{false}; // the in-game menu turns it on and off while playing
+
+// --hall-change-equipment. The hall's Small Item Box refuses Change Equipment (mh_hall_box_change_equipment_gate), and
+// the swap the home chest runs loads the new pieces into model slot 1, then trades them with the player's (slot 0). In
+// an online hall slot 1 is another hunter, whose model the swap would overwrite (the game crashed). The region map's
+// patches make the swap use slot 4, which the lobby gives no memory: on_lobby_model_memory_set gives it a block of its
+// own, the size of slot 0's, each time lobby_task has set the model memory up (village and hall alike).
+constexpr const char *kHallEquipmentPatches[] = {
+    "mh_hall_box_change_equipment_gate", "mh_equip_swap_unload_slot_a",    "mh_equip_swap_unload_slot_b",
+    "mh_equip_swap_model_slot",          "mh_equip_swap_release_weapon_a", "mh_equip_swap_release_weapon_b",
+    "mh_equip_swap_weapon_slot",         "mh_equip_swap_copy_source",      "mh_equip_swap_release_slot",
+};
+constexpr bool kHallEquipmentMapped = region::mh_obj_manager.has_value();
+// ObjManager's model memory tables, 6 slots of 8 pieces (index slot * 8 + piece).
+constexpr std::uint32_t kObjMapEntries = 0x800A8;         // {u8 load; u32 size}[48], load 1 = fixed memory
+constexpr std::uint32_t kObjResourceAddresses = 0x80258;  // u32[48]
+constexpr std::uint32_t kObjResourceSizes = 0x80318;      // u32[48]
+constexpr std::uint32_t kObjResourceStates = 0x803D8;     // u8[48], 3 = loaded
+constexpr std::uint32_t kObjResourceFiles = 0x80408;      // u16[48], FFFF = none
+constexpr std::uint32_t kModelPieces = 8;
+constexpr std::uint32_t kStagingSlot = 4;                 // candidate only; ownership is not proven
+constexpr std::uint32_t kStagingBlockSize = mhf::mhfu::staging_bytes;
+std::uint32_t g_staging_block = 0;
+
+// The hall's box menu takes its texts from its own list, whose Change Equipment text is drawn greyed; it gets the
+// village's, white like the other entries.
+void show_hall_change_equipment(psprecomp::GuestMemory &m) {
+    if constexpr (region::mh_box_menu_texts_village.has_value() && region::mh_box_menu_texts_hall.has_value()) {
+        constexpr std::uint32_t kChangeEquipmentEntry = 3 * 2;
+        const std::uint32_t village = *region::mh_box_menu_texts_village + kChangeEquipmentEntry;
+        const std::uint32_t hall = *region::mh_box_menu_texts_hall + kChangeEquipmentEntry;
+        if (!m.contains(village, 2) || !m.contains(hall, 2)) return;
+        const std::uint16_t text = m.load16(village);
+        if (m.load16(hall) != text) m.store16(hall, text);
+    }
+}
+
+void on_lobby_model_memory_set(Runtime &rt, Context &) {
+    if constexpr (kHallEquipmentMapped) {
+        psprecomp::GuestMemory &m = rt.memory();
+        const std::uint32_t objects = m.load32(*region::mh_obj_manager);
+        constexpr auto extent = kObjResourceFiles + 2 * 48;
+        if (!objects || !m.contains(objects, extent) || !g_staging_block ||
+            !m.contains(g_staging_block, kStagingBlockSize)) return;
+        std::array<std::uint32_t, 8> sizes{};
+        std::array<mhf::mhfu::ResourceRange, 48> ranges{};
+        for (std::uint32_t i = 0; i < ranges.size(); ++i) {
+            ranges[i] = {m.load32(objects + kObjResourceAddresses + i * 4),
+                         m.load32(objects + kObjResourceSizes + i * 4)};
+            if (i < kModelPieces) {
+                if (m.load8(objects + kObjMapEntries + i * 8) != 1) return;
+                sizes[i] = m.load32(objects + kObjMapEntries + i * 8 + 4);
+            }
+            if (i / kModelPieces == kStagingSlot &&
+                (m.load8(objects + kObjResourceStates + i) != 0 ||
+                 m.load16(objects + kObjResourceFiles + i * 2) != 0xFFFF)) return;
+        }
+        const auto plan = mhf::mhfu::plan_staging(g_staging_block, sizes, ranges, {objects, extent});
+        if (!plan) return;
+        show_hall_change_equipment(m);
+        for (std::uint32_t piece = 0; piece < kModelPieces; ++piece) {
+            const auto [at, size] = (*plan)[piece];
+            const std::uint32_t entry = kStagingSlot * kModelPieces + piece;
+            m.store8(objects + kObjMapEntries + entry * 8, 1);
+            m.store32(objects + kObjMapEntries + entry * 8 + 4, size);
+            m.store32(objects + kObjResourceAddresses + entry * 4, at);
+            m.store32(objects + kObjResourceSizes + entry * 4, size);
+            m.store8(objects + kObjResourceStates + entry, 0);
+            m.store16(objects + kObjResourceFiles + entry * 2, 0xFFFF);
+        }
+    }
+}
+
+// The staging slot's memory comes from the user partition, before the game starts and takes what is free: the game's
+// file loader leaves a buffer below 0x08800000 empty (the swap then found no weapon and crashed).
+void reserve_staging_block(Runtime &rt) {
+    const std::uint32_t free_before = rt.user_free();
+    if (const auto block = rt.allocate_user_block("hall equipment staging slot", kStagingBlockSize)) g_staging_block = *block;
+    std::fprintf(stderr, "[hall-equipment] staging slot memory at 0x%08X (user partition had 0x%X free)\n", g_staging_block,
+                 free_before);
+}
+
+// The copy's mode (a3) is set in the call's delay slot from its source slot (a2), which mh_equip_swap_copy_source made
+// 4: mode 1 is the home swap's, which trades only the pieces both slots hold.
+void on_model_slots_copy(Runtime &rt, Context &ctx) {
+    if (ctx.gpr[6] != kStagingSlot || ctx.gpr[7] != kStagingSlot) return;
+    ctx.gpr[7] = 1;
+    if (std::getenv("MHF_HALL_EQUIPMENT_DEBUG") == nullptr) return;
+    psprecomp::GuestMemory &m = rt.memory();
+    const std::uint32_t objects = ctx.gpr[4];
+    for (std::uint32_t piece = 0; piece < kModelPieces; ++piece) {
+        const std::uint32_t entry = kStagingSlot * kModelPieces + piece;
+        const std::uint32_t address = m.load32(objects + kObjResourceAddresses + entry * 4);
+        std::fprintf(stderr, "[hall-equipment] copy: slot 4 piece %u file %04X state %u at 0x%08X first word %08X\n", piece,
+                     m.load16(objects + kObjResourceFiles + entry * 2), m.load8(objects + kObjResourceStates + entry), address,
+                     m.contains(address, 4) ? m.load32(address) : 0u);
+    }
+}
+
+// --hall-felyne-meal. Seated at a hall table (the seat's idle step), Triangle, which the seat leaves unused, opens the
+// Felyne Kitchen's own meal menu: the same meals for the chefs hired, the same price, paid in the menu. Ordering runs
+// what the kitchen runs after its eating scene (the rolls, the eaten flag, the effects and skills with their messages
+// in the log), without the scene, its music or its camera. game_sub.ovl, which holds the kitchen, is loaded in the hall.
+constexpr bool kHallMealMapped = region::mh_kitchen_ptr && region::mh_meal_menu_open && region::mh_meal_menu_update &&
+                                 region::mh_meal_mode_set && region::mh_meal_clear && region::mh_meal_ordered &&
+                                 region::mh_meal_roll && region::mh_meal_roll_skills && region::mh_meal_apply &&
+                                 region::mh_meal_set_eaten && region::mh_meal_eaten && region::mh_kitchen_chef_count;
+constexpr std::uint32_t kPadTriangle = 0x1000;
+std::uint32_t meal_call(Runtime &rt, const Context &ctx, std::uint32_t function, std::uint32_t a0 = 0, std::uint32_t a1 = 0) {
+    Context call = ctx;
+    call.gpr[4] = a0;
+    call.gpr[5] = a1;
+    rt.call(call, function);
+    return call.gpr[2];
+}
+
+// The action guide: seated, it shows "Square: Stand Up"; a second line below it, drawn the way the guide draws its
+// second lines (the hall's door), shows "Triangle: Order Food" while the hunter can still eat.
+constexpr bool kHallMealGuideMapped = region::mh_text_manager_ptr && region::mh_text_get && region::mh_guide_colon_text &&
+                                      region::mh_guide_order_food_text && region::mh_font_ptr && region::mh_font_print_at && region::mh_font_text_width &&
+                                      region::mh_guide_format && region::mh_guide_box && region::mh_guide_button;
+constexpr std::uint32_t kGuideTriangleSprite = 0x34; // the hall door's Select Destination (Square 0x35, Circle 0x32)
+constexpr std::uint32_t kGuideFrameColour = 0x801D3905;
+constexpr std::uint32_t kGuideCockpitAlpha = 0x535;  // s8 in the cockpit
+
+
+void on_hall_guide_stand_up(Runtime &rt, Context &ctx) {
+    if constexpr (kHallMealMapped && kHallMealGuideMapped) {
+        constexpr std::uint32_t kPlayerSeatStep = 0x1D5; // 2: seated, idle
+        g_hall_meal_guide = g_hall_meal.player == 0 && rt.memory().load8(ctx.gpr[19] + kPlayerSeatStep) == 2 &&
+                            meal_call(rt, ctx, *region::mh_meal_eaten) == 0 &&
+                            static_cast<std::int32_t>(meal_call(rt, ctx, *region::mh_kitchen_chef_count)) > 0;
+    }
+}
+
+void on_hall_guide_done(Runtime &rt, Context &ctx) {
+    if constexpr (kHallMealMapped && kHallMealGuideMapped) {
+        if (!g_hall_meal_guide) return;
+        g_hall_meal_guide = false;
+        psprecomp::GuestMemory &m = rt.memory();
+        const std::uint32_t texts = m.load32(*region::mh_text_manager_ptr);
+        const std::uint32_t font = m.load32(*region::mh_font_ptr);
+        const std::uint32_t cockpit = ctx.gpr[20];
+        if (texts == 0 || font == 0 || cockpit == 0) return;
+        const std::uint32_t colon = meal_call(rt, ctx, *region::mh_text_get, texts, m.load16(*region::mh_guide_colon_text));
+        const std::uint32_t order = meal_call(rt, ctx, *region::mh_text_get, texts, m.load16(*region::mh_guide_order_food_text));
+        constexpr std::uint32_t kLineY = 0x20; // the first line's frame is at 0x10, 16 high
+        Context call = ctx;
+        call.gpr[4] = font;
+        call.gpr[5] = 0x24;
+        call.gpr[6] = kLineY + 2;
+        call.gpr[7] = *region::mh_guide_format;
+        call.gpr[8] = colon;
+        call.gpr[9] = order;
+        rt.call(call, *region::mh_font_print_at);
+        call = ctx;
+        call.gpr[4] = cockpit;
+        call.gpr[5] = 0;
+        call.gpr[6] = kLineY;
+        const auto text_width = static_cast<std::int32_t>(meal_call(rt, ctx, *region::mh_font_text_width, font, order));
+        const std::int32_t width = std::max(static_cast<std::int32_t>(static_cast<std::int16_t>(ctx.gpr[18])), (text_width + 4) * 7 + 0x24);
+        call.gpr[7] = static_cast<std::uint32_t>(width);
+        call.gpr[8] = 0x10;
+        call.gpr[9] = kGuideFrameColour;
+        call.gpr[10] = 0;
+        rt.call(call, *region::mh_guide_box);
+        call = ctx;
+        call.gpr[4] = cockpit;
+        call.gpr[5] = 0x10;
+        call.gpr[6] = kLineY;
+        call.gpr[7] = kGuideTriangleSprite;
+        call.gpr[8] = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(m.load8(cockpit + kGuideCockpitAlpha))));
+        call.gpr[9] = 0x14;
+        rt.call(call, *region::mh_guide_button);
+    }
+}
+
+// Each frame a hunter sits at a table, before the seat reads the buttons: the open menu runs here.
+void on_hall_seat_update(Runtime &rt, Context &ctx) {
+    if constexpr (kHallMealMapped) {
+        if (g_hall_meal.player == 0) return;
+        if (ctx.gpr[17] != g_hall_meal.player) return; // another hunter's seat
+        const std::uint32_t kitchen = rt.memory().load32(*region::mh_kitchen_ptr);
+        if (!g_hall_meal.poll(ctx.gpr[17], kitchen)) return;
+        const auto result = static_cast<std::int32_t>(meal_call(rt, ctx, *region::mh_meal_menu_update, kitchen));
+        if (g_hall_meal.finish(rt.memory().load32(*region::mh_kitchen_ptr), result)) {
+            meal_call(rt, ctx, *region::mh_meal_roll, kitchen);
+            meal_call(rt, ctx, *region::mh_meal_ordered, kitchen);
+            meal_call(rt, ctx, *region::mh_meal_roll_skills, kitchen);
+            meal_call(rt, ctx, *region::mh_meal_set_eaten);
+            meal_call(rt, ctx, *region::mh_meal_apply, kitchen);
+            std::fprintf(stderr, "[hall-meal] ordered\n");
+        }
+    }
+}
+
+// The local hunter seated, a0 its pressed buttons: Triangle opens the menu; while it is open the seat sees none.
+void on_hall_seat_buttons(Runtime &rt, Context &ctx) {
+    if constexpr (kHallMealMapped) {
+        if (g_hall_meal.player != 0 || g_hall_meal.closed) {
+            g_hall_meal.closed = false;
+            ctx.gpr[4] = 0;
+            return;
+        }
+        if ((ctx.gpr[4] & kPadTriangle) == 0) return;
+        const std::uint32_t kitchen = rt.memory().load32(*region::mh_kitchen_ptr);
+        if (kitchen == 0) return;
+        if (meal_call(rt, ctx, *region::mh_meal_eaten) != 0) {
+            std::fprintf(stderr, "[hall-meal] already eaten since the last quest\n");
+            return;
+        }
+        if (static_cast<std::int32_t>(meal_call(rt, ctx, *region::mh_kitchen_chef_count)) <= 0) {
+            std::fprintf(stderr, "[hall-meal] no chef hired\n");
+            return;
+        }
+        if (!g_hall_meal.begin(ctx.gpr[17], kitchen)) return;
+        meal_call(rt, ctx, *region::mh_meal_mode_set, kitchen, 1);
+        meal_call(rt, ctx, *region::mh_meal_clear, kitchen);
+        meal_call(rt, ctx, *region::mh_meal_menu_open, kitchen);
+        ctx.gpr[4] = 0;
+        std::fprintf(stderr, "[hall-meal] menu open\n");
+    }
+}
 std::atomic<bool> g_sharpness_gauge{false}; // --sharpness-gauge; the in-game menu turns it on and off while playing
 
 // The game's wait for its draw-done flag (region map mh_draw_wait): it reads the flag in a loop until an interrupt (a
@@ -1133,6 +1362,8 @@ int main(int argc, char **argv) {
     int shadow_quality = 0, shadow_darkness = 50;
     bool true_weapon_values = false; // --true-weapon-values: menus show attack and element without display multipliers
     bool fast_supply_box = false; // --fast-supply-box: the supply box takes the next button soon after a take-out
+    bool hall_felyne_meal = false;       // --hall-felyne-meal: Triangle at a hall table opens the Felyne Kitchen's meals
+    bool hall_change_equipment = false; // --hall-change-equipment: the hall's Small Item Box offers Change Equipment
     bool smithy_browse = false; // --smithy-browse: the smithy's lists scroll with the R or Info panel open
     bool smithy_layout = false; // --smithy-layout: with Info open, Info on the left and the list with materials on the right
     bool analog_camera = false; // --analog-camera: the right stick turns and tilts the camera by how far it is pushed
@@ -1181,6 +1412,8 @@ int main(int argc, char **argv) {
         else if (a == "--shadow-darkness" && i + 1 < argc) shadow_darkness = std::clamp(std::stoi(argv[++i]), 0, 100);
         else if (a == "--true-weapon-values") true_weapon_values = true; // enhancement, off by default
         else if (a == "--fast-supply-box") fast_supply_box = true; // enhancement, off by default
+        else if (a == "--hall-change-equipment") hall_change_equipment = true; // research, off by default
+        else if (a == "--hall-felyne-meal") hall_felyne_meal = true;           // research, off by default
         else if (a == "--smithy-browse") smithy_browse = true; // enhancement, off by default
         else if (a == "--smithy-layout") smithy_layout = true; // enhancement, off by default; needs --smithy-browse
         else if (a == "--analog-camera") analog_camera = true; // enhancement, off by default
@@ -1275,6 +1508,31 @@ int main(int argc, char **argv) {
         // Hooks that read a switch every time, so the in-game menu can turn their enhancement on and off.
         g_fast_supply_box = fast_supply_box;
         runtime.register_hook("mh_supply_box_update", &on_supply_box_update);
+        if constexpr (region::mh_peer_table_ptr.has_value())
+            runtime.ignore_legacy_messages({'M', 'H', 'F', 'X'});
+        // Generated immediate patches cache their first decision. A failed
+        // per-frame preflight cannot undo them. Require lifecycle evidence first.
+        constexpr bool staging_lifetime_verified = false;
+        if (hall_change_equipment && kHallEquipmentMapped && staging_lifetime_verified) {
+            reserve_staging_block(runtime);
+            if (g_staging_block != 0) {
+                for (const char *patch : kHallEquipmentPatches) runtime.enable_patch(patch);
+                runtime.register_hook("mh_lobby_model_memory_set", &on_lobby_model_memory_set);
+                runtime.register_hook("mh_model_slots_copy", &on_model_slots_copy);
+            }
+        } else if (hall_change_equipment) {
+            std::fprintf(stderr, "[mhfu] --hall-change-equipment: staging lifetime unverified, disabled\n");
+        }
+        if (hall_felyne_meal && kHallMealMapped) {
+            runtime.register_hook("mh_hall_seat_update", &on_hall_seat_update);
+            runtime.register_hook("mh_hall_seat_buttons", &on_hall_seat_buttons);
+            if constexpr (kHallMealGuideMapped) {
+                runtime.register_hook("mh_hall_guide_stand_up", &on_hall_guide_stand_up);
+                runtime.register_hook("mh_hall_guide_done", &on_hall_guide_done);
+            }
+        } else if (hall_felyne_meal) {
+            std::fprintf(stderr, "[mhfu] --hall-felyne-meal: not mapped for this release, ignored\n");
+        }
         g_gathering.language = language_pick ? options.system_language
                                : kFucomplete ? 1 : disc_product_code(options.disc_image) == "ULJM05500" ? 0 : options.system_language;
         bool gathering_icons_loaded = false;

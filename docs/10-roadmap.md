@@ -204,3 +204,9 @@ about 150 there (measured with `MHF_PROFILE=1`, 0.2.3). See `06-mhfu-module.md` 
 - Recording, voice chat.
 - macOS port.
 - Clean, progressive reimplementation of modules (camera, UI, network) to depend less on translated code.
+
+## Experimental extended gathering hall
+
+- [x] Offline social roster through 20 observers, four-member departure guard and isolated two-client relay tests (2026-12-13).
+- [ ] Validate staging ownership, live pose continuity, kitchen parity and mixed clients before enabling remote changes.
+- [ ] Measure sustained Linux service capacity with representative relay occupancy. See [the branch status](../PROJECT_STATUS.md).
